@@ -1,0 +1,29 @@
+meta {
+  name: List files
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/files?branch={{branch}}
+  body: none
+  auth: none
+}
+
+params:query {
+  branch: {{branch}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.branch: eq {{branch}}
+  res.body.files: isArray
+}
+
+tests {
+  test("only markdown files are listed", function () {
+    for (const f of res.body.files) {
+      expect(f.path.toLowerCase().endsWith(".md")).to.equal(true);
+    }
+  });
+}

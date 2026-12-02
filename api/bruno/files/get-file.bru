@@ -1,0 +1,23 @@
+meta {
+  name: Get file
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/file?branch={{branch}}&path={{filePath}}
+  body: none
+  auth: none
+}
+
+params:query {
+  branch: {{branch}}
+  path: {{filePath}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.path: eq {{filePath}}
+  res.body.content: isString
+  res.body.blob: isString
+}

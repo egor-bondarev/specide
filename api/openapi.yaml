@@ -1,0 +1,155 @@
+openapi: 3.0.3
+info:
+  title: Spec IDE API
+  version: 0.1.0
+  description: |
+    REST API of Spec IDE. Version 0.1 is read-only: branches, files and file
+    contents are served from the server-side mirror of the remote repository,
+    which is what a viewer sees. Authentication arrives in 0.3.
+servers:
+  - url: /
+paths:
+  /api/branches:
+    get:
+      operationId: listBranches
+      summary: List branches of the remote repository
+      responses:
+        "200":
+          description: Branches known to the mirror
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchList"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/files:
+    get:
+      operationId: listFiles
+      summary: List markdown files of a branch
+      parameters:
+        - $ref: "#/components/parameters/BranchQuery"
+      responses:
+        "200":
+          description: Markdown files of the branch, sorted by path
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileList"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/file:
+    get:
+      operationId: getFile
+      summary: Read a markdown file from a branch
+      parameters:
+        - $ref: "#/components/parameters/BranchQuery"
+        - name: path
+          in: query
+          required: true
+          description: File path relative to the repository root, for example specs/payments/limits.md
+          schema:
+            type: string
+      responses:
+        "200":
+          description: File content
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileContent"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+components:
+  parameters:
+    BranchQuery:
+      name: branch
+      in: query
+      required: true
+      description: Branch name, for example main or feature/payments-limits
+      schema:
+        type: string
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Branch:
+      type: object
+      required: [name, commit]
+      properties:
+        name:
+          type: string
+        commit:
+          type: string
+          description: Full SHA of the branch tip
+    BranchList:
+      type: object
+      required: [defaultBranch, branches]
+      properties:
+        defaultBranch:
+          type: string
+          description: Branch the remote HEAD points to
+        branches:
+          type: array
+          items:
+            $ref: "#/components/schemas/Branch"
+    FileEntry:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+    FileList:
+      type: object
+      required: [branch, commit, files]
+      properties:
+        branch:
+          type: string
+        commit:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/FileEntry"
+    FileContent:
+      type: object
+      required: [branch, commit, path, blob, content]
+      properties:
+        branch:
+          type: string
+        commit:
+          type: string
+        path:
+          type: string
+        blob:
+          type: string
+          description: SHA of the git blob; later used for If-Match on save
+        content:
+          type: string
+          description: File content as UTF-8 text
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - INVALID_REQUEST
+            - INVALID_BRANCH
+            - INVALID_PATH
+            - BRANCH_NOT_FOUND
+            - FILE_NOT_FOUND
+            - UNSUPPORTED_FILE
+            - INTERNAL
+        message:
+          type: string

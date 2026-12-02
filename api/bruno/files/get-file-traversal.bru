@@ -1,0 +1,21 @@
+meta {
+  name: Get file - path traversal is rejected
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/file?branch={{branch}}&path=../../etc/passwd.md
+  body: none
+  auth: none
+}
+
+params:query {
+  branch: {{branch}}
+  path: ../../etc/passwd.md
+}
+
+assert {
+  res.status: eq 400
+  res.body.code: eq INVALID_PATH
+}
