@@ -1,14 +1,32 @@
 import { useEffect, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { api, errorText } from "./api/client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, errorText, type User } from "./api/client";
 import { buildTree } from "./tree";
 import { useSelection } from "./url-state";
 import { TopBar } from "./components/TopBar";
 import { FileTree } from "./components/FileTree";
 import { FileView } from "./components/FileView";
 import { Icon } from "./components/Icon";
+import { Login } from "./components/Login";
 
 export function App() {
+  const queryClient = useQueryClient();
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me });
+
+  if (me.isPending) return <p className="status">Загрузка…</p>;
+  if (me.error) return <p className="status error" role="alert">{errorText(me.error)}</p>;
+  if (!me.data) return <Login onSignedIn={(user) => queryClient.setQueryData(["me"], user)} />;
+
+  const logout = async () => {
+    await api.logout();
+    queryClient.clear();
+    queryClient.setQueryData(["me"], null);
+  };
+  // key: a different user starts from a clean workspace.
+  return <Workspace key={me.data.login} user={me.data} onLogout={logout} />;
+}
+
+function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<void> }) {
   const [selection, select] = useSelection();
 
   const branches = useQuery({ queryKey: ["branches"], queryFn: api.listBranches });
@@ -40,6 +58,8 @@ export function App() {
         branches={branches.data}
         branch={branch}
         onBranch={(name) => select({ branch: name, path: selection.path })}
+        user={user}
+        onLogout={onLogout}
       />
       <div className="body">
         <nav className="railbar" aria-label="Панели">

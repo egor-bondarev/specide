@@ -124,7 +124,7 @@ func TestMissingRequiredParameterReturnsJSONError(t *testing.T) {
 
 	for _, url := range []string{"/api/files", "/api/file?branch=main", "/api/file?path=a.md"} {
 		t.Run(url, func(t *testing.T) {
-			resp, err := http.Get(api.URL + url)
+			resp, err := api.HTTP.Get(api.URL + url)
 			require.NoError(t, err)
 			defer resp.Body.Close()
 
@@ -140,7 +140,7 @@ func TestMissingRequiredParameterReturnsJSONError(t *testing.T) {
 func TestUnknownRouteIsNotFound(t *testing.T) {
 	api := testutil.NewAPI(t, testutil.NewRemote(t))
 
-	resp, err := http.Get(api.URL + "/api/nope")
+	resp, err := api.HTTP.Get(api.URL + "/api/nope")
 
 	require.NoError(t, err)
 	defer resp.Body.Close()
@@ -150,7 +150,7 @@ func TestUnknownRouteIsNotFound(t *testing.T) {
 func TestWrongMethodIsRejected(t *testing.T) {
 	api := testutil.NewAPI(t, testutil.NewRemote(t))
 
-	resp, err := http.Post(api.URL+"/api/branches", "application/json", nil)
+	resp, err := api.HTTP.Post(api.URL+"/api/branches", "application/json", nil)
 
 	require.NoError(t, err)
 	defer resp.Body.Close()

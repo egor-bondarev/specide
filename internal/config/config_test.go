@@ -25,6 +25,7 @@ func TestLoad_Defaults(t *testing.T) {
 		FetchInterval: time.Minute,
 	}, cfg)
 	require.Equal(t, filepath.Join("data", "mirror.git"), cfg.MirrorDir())
+	require.Equal(t, filepath.Join("data", "specide.db"), cfg.DBPath())
 }
 
 func TestLoad_Overrides(t *testing.T) {
@@ -34,6 +35,7 @@ func TestLoad_Overrides(t *testing.T) {
 		"SPECIDE_DATA_DIR":       "/var/lib/specide",
 		"SPECIDE_SSH_KEY_PATH":   "/run/secrets/deploy_key",
 		"SPECIDE_FETCH_INTERVAL": "30s",
+		"SPECIDE_COOKIE_SECURE":  "true",
 	}))
 
 	require.NoError(t, err)
@@ -41,6 +43,7 @@ func TestLoad_Overrides(t *testing.T) {
 	require.Equal(t, "/var/lib/specide", cfg.DataDir)
 	require.Equal(t, "/run/secrets/deploy_key", cfg.SSHKeyPath)
 	require.Equal(t, 30*time.Second, cfg.FetchInterval)
+	require.True(t, cfg.CookieSecure)
 }
 
 func TestLoad_Errors(t *testing.T) {
@@ -49,9 +52,9 @@ func TestLoad_Errors(t *testing.T) {
 		vars    map[string]string
 		wantErr string
 	}{
-		{"remote missing", map[string]string{}, "SPECIDE_REMOTE_URL is required"},
 		{"bad interval", map[string]string{"SPECIDE_REMOTE_URL": "r", "SPECIDE_FETCH_INTERVAL": "often"}, "SPECIDE_FETCH_INTERVAL"},
 		{"interval too short", map[string]string{"SPECIDE_REMOTE_URL": "r", "SPECIDE_FETCH_INTERVAL": "10ms"}, "at least 1s"},
+		{"bad cookie flag", map[string]string{"SPECIDE_COOKIE_SECURE": "yes please"}, "SPECIDE_COOKIE_SECURE"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

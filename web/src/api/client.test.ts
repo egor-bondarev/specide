@@ -4,6 +4,9 @@ import { ApiRequestError, errorText, type ApiError } from "./client";
 describe("errorText", () => {
   const codes: ApiError["code"][] = [
     "INVALID_REQUEST",
+    "UNSUPPORTED_MEDIA_TYPE",
+    "INVALID_CREDENTIALS",
+    "UNAUTHENTICATED",
     "INVALID_BRANCH",
     "INVALID_PATH",
     "BRANCH_NOT_FOUND",

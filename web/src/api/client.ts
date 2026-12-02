@@ -8,6 +8,7 @@ export type BranchList = components["schemas"]["BranchList"];
 export type FileList = components["schemas"]["FileList"];
 export type FileContent = components["schemas"]["FileContent"];
 export type ApiError = components["schemas"]["Error"];
+export type User = components["schemas"]["User"];
 
 const client = createClient<paths>({ baseUrl: "" });
 
@@ -23,6 +24,9 @@ export class ApiRequestError extends Error {
 
 const messages: Record<ApiError["code"], string> = {
   INVALID_REQUEST: "Некорректный запрос.",
+  UNSUPPORTED_MEDIA_TYPE: "Некорректный запрос.",
+  INVALID_CREDENTIALS: "Неверный логин или пароль.",
+  UNAUTHENTICATED: "Сессия закончилась. Войдите снова.",
   INVALID_BRANCH: "Некорректное имя ветки.",
   INVALID_PATH: "Некорректный путь к файлу.",
   BRANCH_NOT_FOUND: "Такой ветки нет в репозитории.",
@@ -44,6 +48,18 @@ function unwrap<T>(result: { data?: T; error?: unknown; response: Response }): T
 }
 
 export const api = {
+  /** me returns null when there is no session: the app then shows the login screen. */
+  me: async (): Promise<User | null> => {
+    const result = await client.GET("/api/me");
+    return result.response.status === 401 ? null : unwrap(result);
+  },
+  login: async (login: string, password: string) =>
+    unwrap(await client.POST("/api/login", { body: { login, password } })),
+  logout: async () => {
+    // Writes must be JSON (CSRF protection), even without a body.
+    const result = await client.POST("/api/logout", { headers: { "Content-Type": "application/json" } });
+    if (!result.response.ok) unwrap(result);
+  },
   listBranches: async () => unwrap(await client.GET("/api/branches")),
   listFiles: async (branch: string) => unwrap(await client.GET("/api/files", { params: { query: { branch } } })),
   getFile: async (branch: string, path: string) =>

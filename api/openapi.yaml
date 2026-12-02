@@ -1,14 +1,78 @@
 openapi: 3.0.3
 info:
   title: Spec IDE API
-  version: 0.1.0
+  version: 0.3.0
   description: |
-    REST API of Spec IDE. Version 0.1 is read-only: branches, files and file
-    contents are served from the server-side mirror of the remote repository,
-    which is what a viewer sees. Authentication arrives in 0.3.
+    REST API of Spec IDE. Branches, files and file contents are served from
+    the server-side mirror of the remote repository, which is what a viewer
+    sees. Every operation except login needs a session cookie; without it the
+    answer is 401. Requests that change state must send
+    Content-Type: application/json, otherwise the answer is 415.
 servers:
   - url: /
+security:
+  - session: []
 paths:
+  /api/login:
+    post:
+      operationId: login
+      summary: Sign in and receive a session cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Signed in; the session cookie is set
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SetSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/logout:
+    post:
+      operationId: logout
+      summary: End the current session
+      responses:
+        "204":
+          description: Signed out; the session cookie is cleared
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SetSessionCookie"
+        "401":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/me:
+    get:
+      operationId: getMe
+      summary: The signed-in user and their role
+      responses:
+        "200":
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
   /api/branches:
     get:
       operationId: listBranches
@@ -20,6 +84,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BranchList"
+        "401":
+          $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
   /api/files:
@@ -38,6 +104,8 @@ paths:
         "400":
           $ref: "#/components/responses/Error"
         "404":
+          $ref: "#/components/responses/Error"
+        "401":
           $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
@@ -64,9 +132,21 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
 components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: specide_session
+  headers:
+    SetSessionCookie:
+      description: specide_session cookie, HttpOnly, SameSite=Lax
+      schema:
+        type: string
   parameters:
     BranchQuery:
       name: branch
@@ -83,6 +163,29 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    LoginRequest:
+      type: object
+      required: [login, password]
+      properties:
+        login:
+          type: string
+        password:
+          type: string
+          format: password
+    User:
+      type: object
+      required: [login, name, email, role]
+      properties:
+        login:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum: [editor, viewer]
+          description: A viewer reads any branch; an editor also changes files
     Branch:
       type: object
       required: [name, commit]
@@ -145,6 +248,9 @@ components:
           type: string
           enum:
             - INVALID_REQUEST
+            - UNSUPPORTED_MEDIA_TYPE
+            - INVALID_CREDENTIALS
+            - UNAUTHENTICATED
             - INVALID_BRANCH
             - INVALID_PATH
             - BRANCH_NOT_FOUND

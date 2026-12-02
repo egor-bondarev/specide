@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -21,6 +22,13 @@ type Config struct {
 	SSHKeyPath string
 	// FetchInterval is how often the mirror fetches the remote.
 	FetchInterval time.Duration
+	// CookieSecure marks the session cookie Secure; turn it on behind HTTPS.
+	CookieSecure bool
+}
+
+// DBPath is the SQLite database with users and sessions.
+func (c Config) DBPath() string {
+	return filepath.Join(c.DataDir, "specide.db")
 }
 
 // MirrorDir is where the bare mirror of the remote lives.
@@ -28,7 +36,8 @@ func (c Config) MirrorDir() string {
 	return filepath.Join(c.DataDir, "mirror.git")
 }
 
-// Load builds a Config from getenv, usually os.Getenv.
+// Load builds a Config from getenv, usually os.Getenv. It does not require
+// SPECIDE_REMOTE_URL: `specide user add` needs only the data directory.
 func Load(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		Listen:        "127.0.0.1:8080",
@@ -53,8 +62,12 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		cfg.FetchInterval = d
 	}
-	if cfg.RemoteURL == "" {
-		return Config{}, errors.New("SPECIDE_REMOTE_URL is required")
+	if v := getenv("SPECIDE_COOKIE_SECURE"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("SPECIDE_COOKIE_SECURE: %w", err)
+		}
+		cfg.CookieSecure = b
 	}
 	return cfg, nil
 }

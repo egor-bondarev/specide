@@ -33,7 +33,8 @@ run: build
 dev-web:
 	cd web && pnpm dev
 
-# Requires a running server (make run) and the Bruno CLI.
+# Requires a running server (make run), the Bruno CLI, a user "dev" and its
+# password in SPECIDE_PASSWORD.
 bruno:
 	cd api/bruno && bru run --env local
 

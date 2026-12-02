@@ -3,6 +3,7 @@
 // Usage:
 //
 //	specide serve
+//	specide user add --login anna --name "Анна Петрова" --email anna@example.com --role editor
 //
 // Configuration comes from SPECIDE_* environment variables, see
 // internal/config.
@@ -22,20 +23,31 @@ import (
 	"github.com/egor-bondarev/specide/internal/config"
 	"github.com/egor-bondarev/specide/internal/gitservice"
 	"github.com/egor-bondarev/specide/internal/httpapi"
+	"github.com/egor-bondarev/specide/internal/store"
 	"github.com/egor-bondarev/specide/internal/webui"
 )
 
+const usage = `usage:
+  specide serve
+  specide user add --login LOGIN --name NAME --email EMAIL --role editor|viewer`
+
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "usage: specide serve")
-		os.Exit(2)
-	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := serve(ctx, log); err != nil {
-		log.Error("server stopped", "err", err)
+	var err error
+	switch {
+	case len(os.Args) == 2 && os.Args[1] == "serve":
+		err = serve(ctx, log)
+	case len(os.Args) >= 3 && os.Args[1] == "user" && os.Args[2] == "add":
+		err = userAdd(ctx, os.Args[3:], os.Stdin, os.Stdout, os.Getenv)
+	default:
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "specide:", err)
 		os.Exit(1)
 	}
 }
@@ -45,6 +57,15 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if cfg.RemoteURL == "" {
+		return errors.New("SPECIDE_REMOTE_URL is required")
+	}
+	db, err := store.Open(ctx, cfg.DBPath())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
 	git := gitservice.NewRunner(cfg.SSHKeyPath)
 	mirror, err := gitservice.OpenMirror(ctx, git, cfg.MirrorDir(), cfg.RemoteURL)
 	if err != nil {
@@ -57,7 +78,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           routes(httpapi.NewHandler(mirror, log), webui.Handler()),
+		Handler:           routes(httpapi.NewHandler(mirror, db, log, cfg.CookieSecure), webui.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)

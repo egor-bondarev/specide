@@ -23,22 +23,25 @@ type Repository interface {
 	ReadFile(ctx context.Context, branch, path string) (gitservice.File, error)
 }
 
-// NewHandler returns the HTTP handler for all /api routes.
-func NewHandler(repo Repository, log *slog.Logger) http.Handler {
-	s := &server{repo: repo, log: log}
+// NewHandler returns the HTTP handler for all /api routes. secureCookie
+// marks the session cookie Secure; turn it on behind HTTPS.
+func NewHandler(repo Repository, users Users, log *slog.Logger, secureCookie bool) http.Handler {
+	s := &server{repo: repo, users: users, log: log, secureCookie: secureCookie}
 	strict := NewStrictHandlerWithOptions(s, nil, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  s.requestError,
 		ResponseErrorHandlerFunc: s.responseError,
 	})
-	return HandlerWithOptions(strict, StdHTTPServerOptions{
+	return s.guard(HandlerWithOptions(strict, StdHTTPServerOptions{
 		BaseRouter:       http.NewServeMux(),
 		ErrorHandlerFunc: s.requestError,
-	})
+	}))
 }
 
 type server struct {
-	repo Repository
-	log  *slog.Logger
+	repo         Repository
+	users        Users
+	log          *slog.Logger
+	secureCookie bool
 }
 
 var _ StrictServerInterface = (*server)(nil)
@@ -47,7 +50,7 @@ func (s *server) ListBranches(ctx context.Context, _ ListBranchesRequestObject) 
 	list, err := s.repo.Branches(ctx)
 	if err != nil {
 		s.log.ErrorContext(ctx, "list branches", "err", err)
-		return ListBranches500JSONResponse{ErrorJSONResponse(internalError)}, nil
+		return ListBranches500JSONResponse(internalError), nil
 	}
 	branches := make([]Branch, 0, len(list.Branches))
 	for _, b := range list.Branches {

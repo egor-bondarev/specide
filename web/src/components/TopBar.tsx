@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import type { BranchList } from "../api/client";
+import type { BranchList, User } from "../api/client";
 import { Icon } from "./Icon";
 
 type Props = {
   branches: BranchList | undefined;
   branch: string | null;
   onBranch: (name: string) => void;
+  user: User;
+  onLogout: () => Promise<void>;
 };
 
-export function TopBar({ branches, branch, onBranch }: Props) {
+const roleLabel: Record<User["role"], string> = { editor: "редактор", viewer: "читатель" };
+
+export function TopBar({ branches, branch, onBranch, user, onLogout }: Props) {
+  const [leaving, setLeaving] = useState(false);
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -68,10 +73,24 @@ export function TopBar({ branches, branch, onBranch }: Props) {
         )}
       </div>
       <div className="spacer" />
-      <span className="chip ok" title="Версия 0.2: только чтение">
+      <span className="chip ok" title="Редактирование появится в версии 0.4">
         <Icon name="eye" />
         Только чтение
       </span>
+      <div className="user" title={user.email}>
+        <span>{user.name}</span>
+        <span className="user-role">{roleLabel[user.role]}</span>
+      </div>
+      <button
+        className="btn"
+        disabled={leaving}
+        onClick={() => {
+          setLeaving(true);
+          onLogout().catch(() => setLeaving(false));
+        }}
+      >
+        Выйти
+      </button>
     </header>
   );
 }

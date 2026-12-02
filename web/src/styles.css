@@ -122,3 +122,20 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 .empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--subtle); font-size: 14px; }
 .status { margin: 8px; font-size: 13.5px; color: var(--subtle); }
 .status.error { color: var(--danger); }
+
+/* Login and signed-in user */
+.btn.primary { justify-content: center; background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-text); }
+.btn.primary:disabled { color: #fff; background: var(--subtle); border-color: var(--subtle); }
+/* #878f99 on white is 3.27:1: an input's edge must meet the 3:1 non-text contrast bar. */
+.input { height: 40px; padding: 0 12px; border: 1px solid #878f99; border-radius: 8px; font: inherit; font-size: 14px; color: var(--text); background: #fff; }
+.input:focus-visible { outline-offset: 0; }
+.login { flex: 1; overflow: auto; display: flex; justify-content: center; padding: 72px 16px 32px; }
+.login-form { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 8px; }
+.login-form h1 { margin: 0; font-size: 20px; font-weight: 600; }
+.login-hint { margin: 0 0 12px; font-size: 14px; color: var(--subtle); }
+.login-form label { margin-top: 8px; font-size: 14px; font-weight: 500; }
+.login-form .status { margin: 4px 0 0; }
+.login-form .btn { margin-top: 16px; }
+.user { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.25; font-size: 13.5px; }
+.user-role { font-size: 12.5px; color: var(--subtle); }
