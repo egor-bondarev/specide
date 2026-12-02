@@ -22,6 +22,7 @@ import (
 	"github.com/egor-bondarev/specide/internal/config"
 	"github.com/egor-bondarev/specide/internal/gitservice"
 	"github.com/egor-bondarev/specide/internal/httpapi"
+	"github.com/egor-bondarev/specide/internal/webui"
 )
 
 func main() {
@@ -54,12 +55,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	}
 	go syncLoop(ctx, log, mirror, cfg.FetchInterval)
 
-	mux := http.NewServeMux()
-	mux.Handle("/api/", httpapi.NewHandler(mirror, log))
-
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           mux,
+		Handler:           routes(httpapi.NewHandler(mirror, log), webui.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
@@ -77,6 +75,15 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// routes serves the API under /api/ and the frontend everywhere else, from
+// one origin: no CORS, and the session cookie is shared by both.
+func routes(api, ui http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/api/", api)
+	mux.Handle("/", ui)
+	return mux
 }
 
 // syncLoop fetches the remote into the mirror until ctx is cancelled. A failed

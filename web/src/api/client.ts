@@ -1,0 +1,51 @@
+// Typed API client. Request and response types come from api/openapi.yaml
+// (pnpm generate), so a contract change shows up here as a type error.
+
+import createClient from "openapi-fetch";
+import type { components, paths } from "./schema.gen";
+
+export type BranchList = components["schemas"]["BranchList"];
+export type FileList = components["schemas"]["FileList"];
+export type FileContent = components["schemas"]["FileContent"];
+export type ApiError = components["schemas"]["Error"];
+
+const client = createClient<paths>({ baseUrl: "" });
+
+/** ApiRequestError carries the JSON error body returned by the server. */
+export class ApiRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly body: ApiError,
+  ) {
+    super(body.message);
+  }
+}
+
+const messages: Record<ApiError["code"], string> = {
+  INVALID_REQUEST: "Некорректный запрос.",
+  INVALID_BRANCH: "Некорректное имя ветки.",
+  INVALID_PATH: "Некорректный путь к файлу.",
+  BRANCH_NOT_FOUND: "Такой ветки нет в репозитории.",
+  FILE_NOT_FOUND: "Этого файла нет в выбранной ветке.",
+  UNSUPPORTED_FILE: "Этот файл нельзя открыть: поддерживаются .md-файлы в UTF-8 размером до 5 МБ.",
+  INTERNAL: "Ошибка сервера. Попробуйте ещё раз.",
+};
+
+/** errorText turns any thrown error into a message for the analyst. */
+export function errorText(error: unknown): string {
+  if (error instanceof ApiRequestError) return messages[error.body.code] ?? messages.INTERNAL;
+  return "Сервер недоступен. Проверьте соединение.";
+}
+
+function unwrap<T>(result: { data?: T; error?: unknown; response: Response }): T {
+  if (result.data !== undefined) return result.data;
+  const body = (result.error ?? { code: "INTERNAL", message: result.response.statusText }) as ApiError;
+  throw new ApiRequestError(result.response.status, body);
+}
+
+export const api = {
+  listBranches: async () => unwrap(await client.GET("/api/branches")),
+  listFiles: async (branch: string) => unwrap(await client.GET("/api/files", { params: { query: { branch } } })),
+  getFile: async (branch: string, path: string) =>
+    unwrap(await client.GET("/api/file", { params: { query: { branch, path } } })),
+};

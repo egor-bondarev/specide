@@ -1,0 +1,81 @@
+import { useEffect, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api, errorText } from "./api/client";
+import { buildTree } from "./tree";
+import { useSelection } from "./url-state";
+import { TopBar } from "./components/TopBar";
+import { FileTree } from "./components/FileTree";
+import { FileView } from "./components/FileView";
+import { Icon } from "./components/Icon";
+
+export function App() {
+  const [selection, select] = useSelection();
+
+  const branches = useQuery({ queryKey: ["branches"], queryFn: api.listBranches });
+  const branch = selection.branch ?? branches.data?.defaultBranch ?? null;
+
+  // Without ?branch= in the URL, open the default branch and record it.
+  useEffect(() => {
+    if (!selection.branch && branches.data) {
+      select({ branch: branches.data.defaultBranch, path: selection.path }, "replace");
+    }
+  }, [selection, branches.data, select]);
+
+  const files = useQuery({
+    queryKey: ["files", branch],
+    queryFn: () => api.listFiles(branch!),
+    enabled: branch !== null,
+  });
+  const tree = useMemo(() => buildTree(files.data?.files.map((f) => f.path) ?? []), [files.data]);
+
+  const file = useQuery({
+    queryKey: ["file", branch, selection.path],
+    queryFn: () => api.getFile(branch!, selection.path!),
+    enabled: branch !== null && selection.path !== null,
+  });
+
+  return (
+    <div className="app">
+      <TopBar
+        branches={branches.data}
+        branch={branch}
+        onBranch={(name) => select({ branch: name, path: selection.path })}
+      />
+      <div className="body">
+        <nav className="railbar" aria-label="Панели">
+          <button className="rail on" aria-pressed="true">
+            <Icon name="files" />
+            Файлы
+          </button>
+        </nav>
+        <aside className="panel">
+          <div className="phead">Файлы</div>
+          <div className="panel-body">
+            {branches.error && <p className="status error" role="alert">{errorText(branches.error)}</p>}
+            {files.isPending && branch && <p className="status">Загрузка…</p>}
+            {files.error && <p className="status error" role="alert">{errorText(files.error)}</p>}
+            {files.data && files.data.files.length === 0 && <p className="status">В ветке нет .md-файлов.</p>}
+            <FileTree
+              key={branch}
+              nodes={tree}
+              activePath={selection.path}
+              onOpen={(path) => select({ branch, path })}
+            />
+          </div>
+        </aside>
+        <main className="main">
+          <FileView
+            path={selection.path}
+            file={file.data}
+            loading={file.isFetching && !file.data}
+            error={file.error ? errorText(file.error) : null}
+            onLink={(target) => {
+              if (target.kind === "spec") select({ branch, path: target.path });
+              else if (target.kind === "external") window.open(target.href, "_blank", "noopener,noreferrer");
+            }}
+          />
+        </main>
+      </div>
+    </div>
+  );
+}

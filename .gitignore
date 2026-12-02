@@ -4,7 +4,10 @@ coverage.out
 
 # Web
 node_modules/
-web/dist/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+web/spike/out/
+*.tsbuildinfo
 
 # Runtime state
 /data/
