@@ -244,6 +244,7 @@ export class WorkspaceManager implements OnModuleInit {
   }
 
   private async info(session: Session): Promise<WorkspaceConnection> {
+    const ref = await session.git.workspaceRef();
     let documentCount = 0;
     let connectionError = session.connectionError;
     try {
@@ -253,8 +254,11 @@ export class WorkspaceManager implements OnModuleInit {
         'Папка рабочего пространства недоступна. Можно подключить другой репозиторий.';
     }
     return {
-      id: session.id,
-      storageKey: session.storageKey,
+      id: this.scope(session, ref),
+      storageKey: ref
+        ? digest(session.storageKey + '\0' + ref)
+        : session.storageKey,
+      legacyStorageKey: ref ? session.storageKey : undefined,
       path: session.root,
       source: session.source,
       name: session.root.split(sep).at(-1)!,
@@ -262,6 +266,10 @@ export class WorkspaceManager implements OnModuleInit {
       documentCount,
       connectionError,
     };
+  }
+
+  private scope(session: Session, ref: string) {
+    return ref ? digest(session.id + '\0' + ref) : session.id;
   }
 
   current() {
@@ -280,7 +288,11 @@ export class WorkspaceManager implements OnModuleInit {
           'WORKSPACE_REQUIRED',
           'Не указан идентификатор рабочего пространства.',
         );
-      if (expectedId && expectedId !== this.active.id)
+      if (
+        expectedId &&
+        expectedId !==
+          this.scope(this.active, await this.active.git.workspaceRef())
+      )
         fail(
           409,
           'WORKSPACE_CHANGED',
@@ -317,7 +329,10 @@ export class WorkspaceManager implements OnModuleInit {
           );
         return this.info(this.active);
       }
-      if (request.expectedWorkspaceId !== this.active.id)
+      if (
+        request.expectedWorkspaceId !==
+        this.scope(this.active, await this.active.git.workspaceRef())
+      )
         fail(
           409,
           'WORKSPACE_CHANGED',

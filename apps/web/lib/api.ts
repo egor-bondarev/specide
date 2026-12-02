@@ -19,11 +19,23 @@ export function isWorkspaceStale() {
 export function workspaceStorageKey(base: string) {
   if (!connection) throw new Error('Рабочее пространство еще не загружено.');
   const key = base + ':' + connection.storageKey;
-  if (connection.source === 'default' && sessionStorage.getItem(key) === null) {
-    const legacy = sessionStorage.getItem(base);
+  const oldKey = connection.legacyStorageKey;
+  const canMigrate =
+    !oldKey ||
+    sessionStorage.getItem('specide.legacy-branch:' + oldKey) ===
+      connection.storageKey;
+  if (canMigrate && sessionStorage.getItem(key) === null) {
+    const scopedLegacy = oldKey && base + ':' + oldKey;
+    const legacyKey =
+      scopedLegacy && sessionStorage.getItem(scopedLegacy) !== null
+        ? scopedLegacy
+        : connection.source === 'default'
+          ? base
+          : null;
+    const legacy = legacyKey ? sessionStorage.getItem(legacyKey) : null;
     if (legacy !== null) {
       sessionStorage.setItem(key, legacy);
-      sessionStorage.removeItem(base);
+      sessionStorage.removeItem(legacyKey!);
     }
   }
   return key;
@@ -47,7 +59,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers,
     cache: 'no-store',
-    signal: AbortSignal.timeout(path === '/git/push' ? 90000 : 15000),
+    signal: AbortSignal.timeout(
+      ['/git/push', '/git/refresh'].includes(path) ? 90000 : 15000,
+    ),
   });
   if (!response.ok) {
     const error: Partial<ApiError> = await response.json().catch(() => ({}));
@@ -76,6 +90,11 @@ async function loadWorkspace(): Promise<WorkspaceConnection> {
           throw changed(
             'Рабочее пространство переключено в другой вкладке. Перезагрузите страницу.',
           );
+        if (value.legacyStorageKey) {
+          const marker = 'specide.legacy-branch:' + value.legacyStorageKey;
+          if (!sessionStorage.getItem(marker))
+            sessionStorage.setItem(marker, value.storageKey);
+        }
         connection = value;
         return value;
       })

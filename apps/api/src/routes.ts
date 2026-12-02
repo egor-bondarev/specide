@@ -33,6 +33,18 @@ export class DocumentsController {
     );
   }
 
+  @Post('folders')
+  folder(
+    @Body() body: unknown,
+    @Headers('x-specide-workspace') scope?: string,
+  ) {
+    return this.workspaces.run(
+      scope,
+      (session) => session.documents.createFolder(body),
+      true,
+    );
+  }
+
   @Get('documents/:id')
   get(@Param('id') id: string, @Headers('x-specide-workspace') scope?: string) {
     return this.workspaces.run(scope, (session) => session.documents.get(id));

@@ -22,39 +22,50 @@ import {
   type GitHistory,
   type GitOperation,
   type GitStatus,
-  type GitPushResult,
 } from '@specide/schema';
 import { api, RequestError, workspaceStorageKey } from '../lib/api';
+import { sendGitPush } from './git-sidebar';
 
 export const GIT_OPERATION_KEY = 'specide.pending-git-commit';
 const labels = { added: 'Добавлен', modified: 'Изменен', deleted: 'Удален' };
 interface Props {
+  description: string;
+  onDescriptionChange: (value: string) => void;
   onClose: () => void;
   onCommitted: () => void;
   hasUnsavedChanges: boolean;
+  initialTab: 'changes' | 'history';
+  initialPath?: string;
+  titles: Record<string, string>;
 }
 
-export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
+export function GitPanel({
+  description,
+  onDescriptionChange,
+  onClose,
+  onCommitted,
+  hasUnsavedChanges,
+  initialTab,
+  initialPath,
+  titles,
+}: Props) {
   const operationKey = workspaceStorageKey(GIT_OPERATION_KEY);
   const dialog = useRef<HTMLDialogElement>(null);
   const client = useQueryClient();
-  const [tab, setTab] = useState<'changes' | 'history'>('changes');
-  const [active, setActive] = useState<string | null>(null);
+  const [tab, setTab] = useState<'changes' | 'history'>(initialTab);
+  const [active, setActive] = useState<string | null>(initialPath ?? null);
   const [selected, setSelected] = useState<string[]>([]);
   const [reviews, setReviews] = useState<Record<string, string>>({});
-  const [description, setDescription] = useState('');
   const [commitHash, setCommitHash] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
   const [pending, setPending] = useState<GitCommitRequest | null>(null);
   const [busy, setBusy] = useState(false);
-  const [pushing, setPushing] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const locked = busy || pushing || pending !== null;
+  const locked = busy || pending !== null;
   const status = useQuery({
     queryKey: ['git', 'status'],
     queryFn: () => api<GitStatus>('/git/status'),
-    enabled: !pushing,
     refetchInterval: 10000,
     refetchOnWindowFocus: true,
   });
@@ -113,6 +124,10 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
     !status.data?.hasStagedChanges &&
     !status.data?.recoveryRequired &&
     !hasUnsavedChanges;
+  const target = status.data?.push;
+  const canSend =
+    target?.available && !!target.destinationToken && !target.behind;
+  const allChangesSelected = status.data?.changes.length === selected.length;
 
   useEffect(() => {
     try {
@@ -122,7 +137,7 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
         if (parsed.success) {
           setPending(parsed.data);
           setSelected(parsed.data.files.map((file) => file.path));
-          setDescription(parsed.data.message);
+          onDescriptionChange(parsed.data.message);
           setMessage('Результат предыдущей фиксации нужно проверить.');
         } else sessionStorage.removeItem(operationKey);
       }
@@ -136,11 +151,11 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
 
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (pending || busy || pushing) event.preventDefault();
+      if (pending || busy) event.preventDefault();
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [pending, busy, pushing]);
+  }, [pending, busy]);
 
   useEffect(() => {
     const available =
@@ -186,7 +201,7 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
       clearPending();
       setSelected([]);
       setReviews({});
-      setDescription('');
+      onDescriptionChange('');
       setCommitHash(operation.commit.hash);
       setOffset(0);
       setTab('history');
@@ -205,7 +220,11 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
     } else setMessage('Результат фиксации пока неизвестен.');
   }
 
-  async function execute(request: GitCommitRequest, verify: boolean) {
+  async function execute(
+    request: GitCommitRequest,
+    verify: boolean,
+    destination?: string,
+  ) {
     setBusy(true);
     setError('');
     setMessage('');
@@ -233,6 +252,33 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
           body: JSON.stringify(request),
         });
       await complete(result);
+      if (destination && result.status === 'succeeded' && result.commit) {
+        try {
+          const current = await api<GitStatus>('/git/status');
+          if (
+            current.head !== result.commit.hash ||
+            current.push?.destinationToken !== destination ||
+            !current.push.token
+          )
+            throw new Error('Ветка или направление отправки изменились.');
+          if (current.changes.length || current.hasStagedChanges)
+            throw new Error(
+              'Перед отправкой зафиксируйте оставшиеся изменения.',
+            );
+          const sent = await sendGitPush(current);
+          setMessage(
+            'Коммит создан и отправлен в ' + sent.remote + '/' + sent.branch,
+          );
+        } catch (cause) {
+          setError(
+            'Коммит создан локально. Push не подтвержден. ' +
+              (cause instanceof Error
+                ? cause.message
+                : 'Проверьте состояние Git перед повторной отправкой.'),
+          );
+        }
+        await refreshGit();
+      }
     } catch (cause) {
       if (cause instanceof RequestError && cause.status < 500) {
         clearPending();
@@ -248,8 +294,8 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
     }
   }
 
-  function submit() {
-    if (!canCommit) return;
+  function submit(withPush = false) {
+    if (!canCommit || (withPush && (!canSend || !allChangesSelected))) return;
     const request = gitCommitRequestSchema.parse({
       operationId: crypto.randomUUID(),
       message: description,
@@ -262,65 +308,16 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
       return;
     }
     setPending(request);
-    void execute(request, false);
+    void execute(
+      request,
+      false,
+      withPush ? target?.destinationToken : undefined,
+    );
   }
 
   function refresh() {
     setError('');
     void refreshGit();
-  }
-
-  async function push() {
-    const current = status.data;
-    const target = current?.push;
-    if (
-      locked ||
-      !current ||
-      !target?.available ||
-      !target.token ||
-      !current.head ||
-      current.recoveryRequired
-    )
-      return;
-    if (
-      !window.confirm(
-        'Отправить все коммиты текущей ветки в ' +
-          target.remote +
-          '/' +
-          target.branch +
-          '?\n\nPush отправит всю историю ветки, не только системные требования. Несохраненные и незакоммиченные изменения не отправляются.',
-      )
-    )
-      return;
-    setPushing(true);
-    setError('');
-    setMessage('');
-    try {
-      const result = await api<GitPushResult>('/git/push', {
-        method: 'POST',
-        body: JSON.stringify({
-          expectedHead: current.head,
-          targetToken: target.token,
-        }),
-      });
-      setMessage(
-        'Отправлено в ' +
-          result.remote +
-          '/' +
-          result.branch +
-          ': ' +
-          result.head.slice(0, 8),
-      );
-    } catch (cause) {
-      setError(
-        cause instanceof RequestError
-          ? cause.message
-          : 'Подтверждение Push не получено. Отправка могла завершиться; ее можно повторить без force-push.',
-      );
-    } finally {
-      setPushing(false);
-      await refreshGit();
-    }
   }
 
   function refreshGit() {
@@ -352,33 +349,6 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
               'Новая ветка'}
           </span>
         )}
-        <button
-          className="secondary-button git-push-button"
-          aria-busy={pushing}
-          title={
-            status.data?.push?.available
-              ? 'Push в ' +
-                status.data.push.remote +
-                '/' +
-                status.data.push.branch
-              : (status.data?.push?.reason ?? 'Push недоступен')
-          }
-          disabled={
-            locked ||
-            !status.data?.push?.available ||
-            !!status.data?.recoveryRequired ||
-            status.isError ||
-            status.isFetching
-          }
-          onClick={() => void push()}
-        >
-          {pushing ? (
-            <LoaderCircle size={16} className="spin" />
-          ) : (
-            <CloudUpload size={16} />
-          )}
-          Push
-        </button>
         <button
           className="icon-button"
           aria-label="Обновить Git"
@@ -568,7 +538,7 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
                     title={file.path}
                   >
                     <FileText size={15} />
-                    <span>{file.path}</span>
+                    <span>{titles[file.path] ?? file.path}</span>
                     <small className={'git-kind ' + file.kind}>
                       {labels[file.kind]}
                     </small>
@@ -579,7 +549,7 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
           </aside>
           <section className="git-diff" aria-label="Сравнение документа">
             <div className="git-diff-title">
-              {active ?? 'Сравнение'}
+              {active ? (titles[active] ?? active) : 'Сравнение'}
               {tab === 'history' && commitHash && (
                 <code>{commitHash.slice(0, 8)}</code>
               )}
@@ -639,7 +609,7 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
           maxLength={2000}
           value={description}
           disabled={locked || !status.data?.available}
-          onChange={(event) => setDescription(event.target.value)}
+          onChange={(event) => onDescriptionChange(event.target.value)}
         />
         <div className="git-commit-actions">
           <span>
@@ -662,13 +632,36 @@ export function GitPanel({ onClose, onCommitted, hasUnsavedChanges }: Props) {
             <button
               className="save-button"
               disabled={!canCommit}
-              onClick={submit}
+              onClick={() => submit()}
             >
               <GitCommitHorizontal size={16} />
               Зафиксировать
             </button>
           )}
         </div>
+        {canSend && tab === 'changes' && !pending && (
+          <div className="git-combined-action">
+            <span>
+              {target.remote}/{target.branch}
+              {target.ahead === undefined
+                ? ' · все неотправленные коммиты'
+                : ' · к отправке: ' + (target.ahead + 1)}
+            </span>
+            <button
+              className="secondary-button"
+              title={
+                allChangesSelected
+                  ? undefined
+                  : 'Для отправки выберите все изменения.'
+              }
+              disabled={!canCommit || !allChangesSelected}
+              onClick={() => submit(true)}
+            >
+              <CloudUpload size={15} />
+              Commit и Push
+            </button>
+          </div>
+        )}
       </div>
     </dialog>
   );

@@ -311,6 +311,22 @@ async function remoteRefs(remote: string) {
 }
 
 describe('Git push', () => {
+  it('reports first publication and counts unpushed commits against the checked remote', async () => {
+    await remoteRepository();
+    expect((await service.refreshRemote()).push?.published).toBe(false);
+    await service.push(await pushRequest());
+    expect((await service.status()).push).toMatchObject({
+      published: true,
+      ahead: 0,
+      behind: 0,
+    });
+    await git('commit', '--allow-empty', '-m', 'Local change');
+    expect((await service.refreshRemote()).push).toMatchObject({
+      published: true,
+      ahead: 1,
+      behind: 0,
+    });
+  });
   it('shows a reason when no remote is configured or HEAD is detached', async () => {
     expect((await service.status()).push).toMatchObject({
       available: false,

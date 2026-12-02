@@ -97,6 +97,7 @@ class GitCommandError extends Error {
 
 @Injectable()
 export class GitService implements OnModuleInit {
+  private readonly remoteHeads = new Map<string, string | null>();
   private root = '';
   private state = '';
   private recoveryRequired = false;
@@ -360,6 +361,144 @@ export class GitService implements OnModuleInit {
     }
   }
 
+  async workspaceRef(): Promise<string> {
+    try {
+      const ref = await this.optional(['symbolic-ref', '--quiet', 'HEAD']);
+      return (
+        ref?.trim() ??
+        (await this.optional(['rev-parse', '--verify', 'HEAD']))?.trim() ??
+        ''
+      );
+    } catch (error) {
+      if (error instanceof GitCommandError && error.code === 'ENOENT')
+        return '';
+      throw error;
+    }
+  }
+
+  async switchBranch(input: unknown) {
+    const parsed = z
+      .object({ branch: z.string().min(1).max(240), create: z.boolean() })
+      .strict()
+      .safeParse(input);
+    if (!parsed.success) fail(400, 'INVALID_BRANCH', 'Укажите имя ветки.');
+    const { branch, create } = parsed.data;
+    const context = await this.requiredContext();
+    if (context.repository !== this.root || !context.head)
+      fail(
+        400,
+        'BRANCH_UNAVAILABLE',
+        'Работа с ветками доступна в корне отдельного репозитория с коммитом.',
+      );
+    if (
+      branch.startsWith('-') ||
+      branch === 'HEAD' ||
+      (await this.optional(['check-ref-format', 'refs/heads/' + branch])) ===
+        null
+    )
+      fail(400, 'INVALID_BRANCH', 'Недопустимое имя ветки.');
+    await this.recoverPending();
+    if (
+      this.recoveryRequired ||
+      (
+        await this.run([
+          'status',
+          '--porcelain',
+          '--untracked-files=all',
+          '--ignore-submodules=none',
+        ])
+      ).trim()
+    )
+      fail(
+        409,
+        'DIRTY_WORKTREE',
+        'Перед переключением ветки зафиксируйте изменения в репозитории.',
+      );
+    try {
+      await this.run([
+        'switch',
+        '--no-guess',
+        '--no-overwrite-ignore',
+        ...(create ? ['-c', branch] : ['--', branch]),
+      ]);
+    } catch {
+      fail(
+        409,
+        'BRANCH_SWITCH_FAILED',
+        'Не удалось переключить ветку. Проверьте её имя и состояние репозитория.',
+      );
+    }
+    return { branch };
+  }
+
+  async refreshRemote(): Promise<GitStatus> {
+    const context = await this.requiredContext();
+    const target = await this.pushDestination(context);
+    if (!target.info.available) return this.status();
+    const key = target.info.destinationToken!;
+    this.remoteHeads.delete(key);
+    try {
+      const refs = await this.run(
+        ['ls-remote', '--refs', '--', target.url!, target.ref!],
+        undefined,
+        undefined,
+        this.root,
+        30000,
+        true,
+      );
+      const remoteHead = refs
+        .split('\n')
+        .map((line) => line.split('\t'))
+        .find(([, ref]) => ref === target.ref)?.[0];
+      if (remoteHead && oid.test(remoteHead)) {
+        if (
+          (await this.optional([
+            'cat-file',
+            '-e',
+            remoteHead + '^{commit}',
+          ])) === null
+        )
+          await this.run(
+            [
+              'fetch',
+              '--no-tags',
+              '--no-recurse-submodules',
+              '--no-write-fetch-head',
+              '--',
+              target.url!,
+              target.ref!,
+            ],
+            undefined,
+            undefined,
+            this.root,
+            30000,
+            true,
+          );
+        if (
+          (await this.optional([
+            'cat-file',
+            '-e',
+            remoteHead + '^{commit}',
+          ])) === null
+        )
+          fail(
+            409,
+            'REMOTE_CHANGED',
+            'Удаленная ветка изменилась во время проверки. Обновите Git еще раз.',
+          );
+        this.remoteHeads.set(key, remoteHead);
+      } else if (!refs.trim()) this.remoteHeads.set(key, null);
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      fail(
+        502,
+        'REMOTE_UNAVAILABLE',
+        'Не удалось проверить удаленную ветку. Проверьте соединение и доступ к репозиторию.',
+      );
+    }
+    return this.status();
+  }
+
   async status(): Promise<GitStatus> {
     let context: Context | null;
     try {
@@ -381,6 +520,21 @@ export class GitService implements OnModuleInit {
         hasStagedChanges: false,
         changes: [],
       };
+    const { info: push } = await this.pushDestination(context);
+    if (push.destinationToken && this.remoteHeads.has(push.destinationToken)) {
+      const remoteHead = this.remoteHeads.get(push.destinationToken);
+      push.published = remoteHead !== null;
+      if (remoteHead && context.head) {
+        const counts = await this.optional([
+          'rev-list',
+          '--left-right',
+          '--count',
+          context.head + '...' + remoteHead,
+        ]);
+        if (counts)
+          [push.ahead, push.behind] = counts.trim().split(/\s+/).map(Number);
+      }
+    }
     return {
       available: true,
       repository: basename(context.repository),
@@ -388,7 +542,18 @@ export class GitService implements OnModuleInit {
       head: context.head,
       hasStagedChanges: await this.staged(),
       recoveryRequired: this.recoveryRequired,
-      push: (await this.pushDestination(context)).info,
+      push,
+      canSwitchBranch: context.repository === this.root && !!context.head,
+      branches: (
+        await this.run([
+          'for-each-ref',
+          '--format=%(refname:lstrip=2)',
+          'refs/heads',
+        ])
+      )
+        .trim()
+        .split('\n')
+        .filter(Boolean),
       changes: (await this.changes(context)).map((item) => ({
         path: item.path,
         kind: item.kind,
@@ -460,11 +625,15 @@ export class GitService implements OnModuleInit {
         'Для Push нужен ровно один адрес отправки выбранного remote.',
       );
     const url = urls[0];
+    const destinationToken = hash(
+      JSON.stringify({ ref: context.ref, remote, destination: ref, url }),
+    );
     return {
       info: {
         available: true,
         remote,
         branch: ref.slice('refs/heads/'.length),
+        destinationToken,
         token: hash(
           JSON.stringify({
             head: context.head,
@@ -564,6 +733,10 @@ export class GitService implements OnModuleInit {
           'Подтверждение Push не получено. Проверьте соединение и доступ к репозиторию. Отправка могла завершиться; ее можно повторить без force-push.',
         );
       }
+      this.remoteHeads.set(
+        target.info.destinationToken!,
+        parsed.data.expectedHead,
+      );
       return {
         remote: target.info.remote!,
         branch: target.info.branch!,

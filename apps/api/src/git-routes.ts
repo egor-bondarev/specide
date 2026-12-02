@@ -71,6 +71,31 @@ export class GitController {
     );
   }
 
+  @Post('refresh')
+  refresh(@Headers('x-specide-workspace') scope?: string) {
+    return this.workspaces.run(
+      scope,
+      (session) => session.git.refreshRemote(),
+      true,
+    );
+  }
+
+  @Post('branch')
+  branch(
+    @Body() body: unknown,
+    @Headers('x-specide-workspace') scope?: string,
+  ) {
+    return this.workspaces.run(
+      scope,
+      async (session) => {
+        await session.documents.assertCanSwitch();
+        await session.git.assertCanSwitch();
+        return session.git.switchBranch(body);
+      },
+      true,
+    );
+  }
+
   @Get('operations/:id')
   operation(
     @Param('id') id: string,

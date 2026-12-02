@@ -55,6 +55,60 @@ afterEach(async () => {
 });
 
 describe('independent repository connection', () => {
+  it('does not let requests from an old branch write after switching', async () => {
+    await execute('git', [
+      '-C',
+      repo,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.test',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'Fixture',
+    ]);
+    const previous = await connect(repo);
+    await manager.run(
+      previous.id,
+      (session) =>
+        session.git.switchBranch({
+          branch: 'feature/requirements',
+          create: true,
+        }),
+      true,
+    );
+    const next = await manager.current();
+    expect(next.id).not.toBe(previous.id);
+    expect(next.storageKey).not.toBe(previous.storageKey);
+    await expect(
+      manager.run(previous.id, async () => true, true),
+    ).rejects.toMatchObject({ status: 409 });
+    await manager.run(
+      next.id,
+      (session) =>
+        session.documents.create({
+          operationId: randomUUID(),
+          title: 'Uncommitted',
+        }),
+      true,
+    );
+    await expect(
+      manager.run(
+        next.id,
+        (session) =>
+          session.git.switchBranch({ branch: 'feature/other', create: true }),
+        true,
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'DIRTY_WORKTREE' },
+    });
+  });
   it('persists selection, creates documents only in the target, and restores default', async () => {
     const initial = await manager.current();
     const selected = await connect(repo);

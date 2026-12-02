@@ -49,6 +49,43 @@ async function request(body: string) {
 }
 
 describe('document persistence', () => {
+  it('creates a nested folder and places a requirement in it', async () => {
+    const first = await service.createFolder({ name: 'Notifications' });
+    const nested = await service.createFolder({
+      parent: first.path,
+      name: 'Delivery',
+    });
+    const result = await service.create({
+      operationId: randomUUID(),
+      title: 'Retry policy',
+      folder: nested.path,
+    });
+    expect(result.document?.path).toBe(nested.path + '/SR-002.md');
+    expect((await service.list()).folders).toContain(nested.path);
+    await expect(
+      service.createFolder({ name: '../outside' }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('does not create requirements through a linked subfolder', async () => {
+    await service.createFolder({ name: 'Existing' });
+    const outside = join(directory, 'outside');
+    await mkdir(outside);
+    await symlink(outside, join(root, 'requirements/system/linked'));
+    await expect(
+      service.create({
+        operationId: randomUUID(),
+        title: 'Unsafe',
+        folder: 'requirements/system/linked',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.createFolder({
+        parent: 'requirements/system/linked',
+        name: 'unsafe',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
   it('creates a system requirement with a stable ID, draft status and a template', async () => {
     const result = await service.create({
       operationId: randomUUID(),

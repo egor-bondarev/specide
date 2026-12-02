@@ -15,19 +15,27 @@ import {
   type RequirementDocument,
 } from '@specide/schema';
 import { api, RequestError, workspaceStorageKey } from '../lib/api';
+import { FolderPicker } from './document-tree';
 
 export const CREATE_OPERATION_KEY = 'specide.pending-create';
 
 interface Props {
   onClose: () => void;
   onCreated: (document: RequirementDocument) => void;
+  folders: string[];
+  initialFolder: string;
 }
 
-export function CreateDocumentDialog({ onClose, onCreated }: Props) {
+export function CreateDocumentDialog({
+  onClose,
+  onCreated,
+  folders,
+  initialFolder,
+}: Props) {
   const operationKey = workspaceStorageKey(CREATE_OPERATION_KEY);
   const dialog = useRef<HTMLDialogElement>(null);
   const [title, setTitle] = useState('');
-  const [owner, setOwner] = useState('');
+  const [folder, setFolder] = useState(initialFolder);
   const [attempt, setAttempt] = useState<CreateDocumentRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -42,7 +50,7 @@ export function CreateDocumentDialog({ onClose, onCreated }: Props) {
         const parsed = createDocumentSchema.safeParse(JSON.parse(stored));
         if (parsed.success) {
           setTitle(parsed.data.title);
-          setOwner(parsed.data.owner ?? '');
+          setFolder(parsed.data.folder ?? 'requirements/system');
           setAttempt(parsed.data);
           setMessage('Результат предыдущего создания нужно проверить.');
         } else {
@@ -59,11 +67,11 @@ export function CreateDocumentDialog({ onClose, onCreated }: Props) {
 
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (title.trim() || owner.trim() || attempt) event.preventDefault();
+      if (title.trim() || attempt) event.preventDefault();
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [title, owner, attempt]);
+  }, [title, attempt]);
 
   function clearAttempt() {
     sessionStorage.removeItem(operationKey);
@@ -139,7 +147,7 @@ export function CreateDocumentDialog({ onClose, onCreated }: Props) {
     const parsed = createDocumentSchema.safeParse({
       operationId: crypto.randomUUID(),
       title,
-      owner,
+      ...(folder === 'requirements/system' ? {} : { folder }),
     });
     if (!parsed.success) {
       setError('Укажите название требования.');
@@ -198,15 +206,12 @@ export function CreateDocumentDialog({ onClose, onCreated }: Props) {
             disabled={locked || requiresReview}
             onChange={(event) => setTitle(event.target.value)}
           />
-          <label htmlFor="new-owner">Ответственный</label>
-          <input
-            id="new-owner"
-            name="owner"
-            maxLength={160}
-            value={owner}
+          <FolderPicker
+            label="Папка"
+            folders={folders}
+            value={folder}
             disabled={locked || requiresReview}
-            onChange={(event) => setOwner(event.target.value)}
-            placeholder="Не назначен"
+            onChange={setFolder}
           />
           <div className="create-default-status">
             <span>Статус</span>

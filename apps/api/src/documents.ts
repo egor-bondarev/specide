@@ -32,6 +32,7 @@ import {
 } from '@specide/markdown';
 import {
   createDocumentSchema,
+  createFolderSchema,
   saveDocumentSchema,
   type DocumentList,
   type RequirementDocument,
@@ -153,13 +154,20 @@ export class DocumentsService implements OnModuleInit {
     listing: DocumentList;
     reservedIds: Set<string>;
   }> {
-    const result: DocumentList = { documents: [], issues: [] };
+    const folders: string[] = [];
+    const result: DocumentList = { documents: [], issues: [], folders };
     const reservedIds = new Set<string>();
     const walk = async (directory: string): Promise<void> => {
       for (const entry of await readdir(directory, { withFileTypes: true })) {
         if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
         const path = resolve(directory, entry.name);
         if (entry.isDirectory()) {
+          const folder = relative(this.root, path).split(sep).join('/');
+          if (
+            folder === 'requirements/system' ||
+            folder.startsWith('requirements/system/')
+          )
+            folders.push(folder);
           await walk(path);
           continue;
         }
@@ -394,16 +402,24 @@ export class DocumentsService implements OnModuleInit {
     });
   }
 
-  private async systemDirectory(): Promise<string> {
+  private async systemDirectory(
+    folder = 'requirements/system',
+  ): Promise<string> {
     let directory = this.root;
-    for (const segment of ['requirements', 'system']) {
+    for (const [index, segment] of folder.split('/').entries()) {
       const next = resolve(directory, segment);
-      try {
-        await mkdir(next);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (index < 2) {
+        try {
+          await mkdir(next);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
       }
-      const entry = await lstat(next);
+      const entry = await lstat(next).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT')
+          fail(404, 'FOLDER_NOT_FOUND', 'Папка больше не существует.');
+        throw error;
+      });
       if (!entry.isDirectory() || entry.isSymbolicLink()) {
         fail(
           400,
@@ -414,6 +430,30 @@ export class DocumentsService implements OnModuleInit {
       directory = await this.safePath(relative(this.root, next));
     }
     return directory;
+  }
+
+  createFolder(input: unknown): Promise<{ path: string }> {
+    return this.runExclusive(async () => {
+      const parsed = createFolderSchema.safeParse(input);
+      if (!parsed.success)
+        fail(
+          400,
+          'INVALID_FOLDER',
+          'Укажите допустимое название и родительскую папку.',
+        );
+      const { parent, name } = parsed.data;
+      const directory = await this.systemDirectory(parent);
+      const target = resolve(directory, name);
+      try {
+        await mkdir(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const entry = await lstat(target);
+        if (!entry.isDirectory() || entry.isSymbolicLink())
+          fail(409, 'PATH_EXISTS', 'По этому пути уже есть файл или ссылка.');
+      }
+      return { path: relative(this.root, target).split(sep).join('/') };
+    });
   }
 
   private async nextSystemId(): Promise<string> {
@@ -460,7 +500,7 @@ export class DocumentsService implements OnModuleInit {
         if (!(error instanceof HttpException) || error.getStatus() !== 404)
           throw error;
       }
-      const directory = await this.systemDirectory();
+      const directory = await this.systemDirectory(request.folder);
       const id = await this.nextSystemId();
       const path = resolve(directory, id + '.md');
       const relativePath = relative(this.root, path).split(sep).join('/');

@@ -39,11 +39,46 @@ export const saveDocumentSchema = z.object({
   body: z.string().max(1_000_000),
 });
 
+const folderNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine(
+    (name) =>
+      !name.startsWith('.') &&
+      !name.includes('/') &&
+      !name.includes(String.fromCharCode(92)) &&
+      !Array.from(name).some((character) => character.charCodeAt(0) < 32),
+  );
+const systemFolderSchema = z
+  .string()
+  .max(1000)
+  .refine((path) => {
+    const [requirements, system, ...segments] = path.split('/');
+    return (
+      requirements === 'requirements' &&
+      system === 'system' &&
+      segments.every(
+        (segment) =>
+          folderNameSchema.safeParse(segment).success &&
+          segment.trim() === segment,
+      )
+    );
+  });
+export const createFolderSchema = z
+  .object({
+    parent: systemFolderSchema.optional(),
+    name: folderNameSchema,
+  })
+  .strict();
+
 export const createDocumentSchema = z
   .object({
     operationId: z.uuid(),
     title: z.string().trim().min(1).max(200),
     owner: z.string().trim().max(160).optional(),
+    folder: systemFolderSchema.optional(),
   })
   .strict();
 
@@ -71,6 +106,7 @@ export interface DocumentIssue {
 export interface DocumentList {
   documents: DocumentSummary[];
   issues: DocumentIssue[];
+  folders?: string[];
 }
 export interface WorkspaceInfo {
   name: string;
@@ -80,6 +116,7 @@ export interface WorkspaceInfo {
 export interface WorkspaceConnection extends WorkspaceInfo {
   id: string;
   storageKey: string;
+  legacyStorageKey?: string;
   path: string;
   source: 'default' | 'repository';
   connectionError?: string;
@@ -118,6 +155,8 @@ export interface GitStatus {
   hasStagedChanges: boolean;
   recoveryRequired?: boolean;
   changes: GitChange[];
+  branches?: string[];
+  canSwitchBranch?: boolean;
   push?: GitPushTarget;
 }
 export interface GitPushTarget {
@@ -126,6 +165,10 @@ export interface GitPushTarget {
   remote?: string;
   branch?: string;
   token?: string;
+  destinationToken?: string;
+  ahead?: number;
+  behind?: number;
+  published?: boolean;
 }
 export const gitPushRequestSchema = z
   .object({

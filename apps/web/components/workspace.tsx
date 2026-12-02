@@ -4,20 +4,21 @@ import dynamic from 'next/dynamic';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight,
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
   Circle,
   FileText,
   FilePlus2,
-  GitBranch,
+  GitFork,
   FolderOpen,
+  FolderPlus,
+  FolderTree,
   LoaderCircle,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
-  Save,
   Search,
   TriangleAlert,
 } from 'lucide-react';
@@ -25,7 +26,6 @@ import type {
   DocumentList,
   GitStatus,
   RequirementDocument,
-  RequirementKind,
   RequirementMetadata,
   RequirementStatus,
   SaveDocumentRequest,
@@ -48,6 +48,14 @@ import {
   CreateDocumentDialog,
   CREATE_OPERATION_KEY,
 } from './create-document-dialog';
+import { GitSidebar } from './git-sidebar';
+import { WorkbenchDropdown } from './workbench-dropdown';
+import {
+  CreateFolderDialog,
+  DocumentTree,
+  folderTrail,
+  SYSTEM_FOLDER,
+} from './document-tree';
 
 const MarkdownEditor = dynamic(() => import('./markdown-editor'), {
   ssr: false,
@@ -57,18 +65,12 @@ const MarkdownEditor = dynamic(() => import('./markdown-editor'), {
     </div>
   ),
 });
-const kindLabels: Record<RequirementKind, string> = {
-  business: 'Бизнес-требования',
-  system: 'Системные требования',
-  test_case: 'Тест-кейсы',
-};
 const statusLabels: Record<RequirementStatus, string> = {
   draft: 'Черновик',
   review: 'На проверке',
   approved: 'Согласовано',
   deprecated: 'Устарело',
 };
-const kinds: RequirementKind[] = ['system'];
 type PendingSave = { id: string; request: SaveDocumentRequest };
 type Draft = { metadata: RequirementMetadata; body: string };
 
@@ -105,6 +107,7 @@ function WorkspaceEditor({
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saved, setSaved] = useState<RequirementDocument | null>(null);
+  const [description, setDescription] = useState('');
   const [pending, setPending] = useState<PendingSave | null>(null);
   const pendingRef = useRef<PendingSave | null>(null);
   const [busy, setBusy] = useState(false);
@@ -115,7 +118,15 @@ function WorkspaceEditor({
   const [sidebar, setSidebar] = useState(true);
   const [editorEpoch, setEditorEpoch] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
-  const [gitOpen, setGitOpen] = useState(false);
+  const [folderOpen, setFolderOpen] = useState(false);
+  const [folderChoice, setFolderChoice] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const tree = useRef<HTMLElement>(null);
+  const [gitOpen, setGitOpen] = useState<{
+    tab: 'changes' | 'history';
+    path?: string;
+  } | null>(null);
+  const [repositoryBusy, setRepositoryBusy] = useState(false);
   const git = useQuery({
     queryKey: ['git', 'status'],
     queryFn: () => api<GitStatus>('/git/status'),
@@ -142,7 +153,7 @@ function WorkspaceEditor({
     !!saved &&
     (draft.body !== saved.body ||
       JSON.stringify(draft.metadata) !== JSON.stringify(saved.metadata));
-  const locked = busy || pending !== null || workspaceChanged;
+  const locked = busy || pending !== null || workspaceChanged || repositoryBusy;
   const documents = (listing.data?.documents ?? []).filter(
     (doc) => doc.metadata.type === 'system',
   );
@@ -151,7 +162,7 @@ function WorkspaceEditor({
     if (window.matchMedia('(max-width: 600px)').matches) setSidebar(false);
     try {
       if (sessionStorage.getItem(workspaceStorageKey(GIT_OPERATION_KEY)))
-        setGitOpen(true);
+        setGitOpen({ tab: 'changes' });
       if (sessionStorage.getItem(workspaceStorageKey(CREATE_OPERATION_KEY)))
         setCreateOpen(true);
       if (sessionStorage.getItem(CONNECTION_OPERATION_KEY))
@@ -217,12 +228,12 @@ function WorkspaceEditor({
 
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (!allowNavigation.current && (dirty || pending))
+      if (!allowNavigation.current && (dirty || pending || repositoryBusy))
         event.preventDefault();
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty, pending]);
+  }, [dirty, pending, repositoryBusy]);
 
   function remember(value: PendingSave | null) {
     pendingRef.current = value;
@@ -262,6 +273,7 @@ function WorkspaceEditor({
       await client.invalidateQueries({ queryKey: ['git'] });
       setMessage('Сохранено в файл');
       setError('');
+      return true;
     } else if (
       operation.status === 'failed' ||
       operation.status === 'needs_review'
@@ -276,10 +288,19 @@ function WorkspaceEditor({
     } else {
       setMessage('Результат пока неизвестен. Проверьте сохранение.');
     }
+    return false;
   }
 
   async function submit() {
-    if (!draft || !saved || locked || editorError || reloadRequired) return;
+    if (
+      !draft?.metadata.title.trim() ||
+      !saved ||
+      locked ||
+      pendingRef.current ||
+      editorError ||
+      reloadRequired
+    )
+      return false;
     const value: PendingSave = {
       id: saved.metadata.id,
       request: {
@@ -303,7 +324,7 @@ function WorkspaceEditor({
     setError('');
     setMessage('');
     try {
-      await applyResult(
+      return await applyResult(
         await api<DocumentOperation>('/documents/' + value.id, {
           method: 'PUT',
           body: JSON.stringify(value.request),
@@ -432,12 +453,14 @@ function WorkspaceEditor({
         { path: value.path, metadata: value.metadata, version: value.version },
       ],
       issues: previous?.issues ?? [],
+      folders: previous?.folders ?? [],
     }));
     client.setQueryData(['document', value.metadata.id], value);
     setSelected(value.metadata.id);
     setSaved(value);
     setDraft({ metadata: value.metadata, body: value.body });
     setSearch('');
+    setFolderChoice('');
     setError('');
     setEditorError('');
     setReloadRequired(false);
@@ -451,96 +474,203 @@ function WorkspaceEditor({
   }
 
   const filtered = documents.filter((doc) =>
-    (doc.metadata.id + ' ' + doc.metadata.title)
-      .toLowerCase()
-      .includes(search.toLowerCase()),
+    doc.metadata.title.toLowerCase().includes(search.toLowerCase()),
+  );
+  const folders = listing.data?.folders ?? [];
+  const documentFolder = saved?.path.split('/').slice(0, -1).join('/') ?? '';
+  const pickedFolder = folderChoice || documentFolder;
+  const initialFolder = folders.includes(pickedFolder)
+    ? pickedFolder
+    : SYSTEM_FOLDER;
+  const titles = Object.fromEntries(
+    documents.map((doc) => [doc.path, doc.metadata.title]),
   );
 
+  function reveal(path: string) {
+    setFolderChoice(path);
+    for (const element of tree.current?.querySelectorAll<HTMLDetailsElement>(
+      'details[data-folder]',
+    ) ?? []) {
+      const folder = element.dataset.folder;
+      if (folder && (folder === path || path.startsWith(folder + '/')))
+        element.open = true;
+    }
+  }
+
+  const commitBlocked = dirty
+    ? reloadRequired
+      ? 'Перечитайте файл перед коммитом.'
+      : editorError
+        ? 'Исправьте ошибку редактора перед коммитом.'
+        : !draft?.metadata.title.trim()
+          ? 'Укажите название документа перед коммитом.'
+          : undefined
+    : undefined;
+
+  async function openCommit() {
+    if (locked || commitBlocked) return;
+    if (dirty && !(await submit())) return;
+    if (!isWorkspaceStale())
+      setGitOpen({ tab: 'changes', path: dirty ? saved?.path : undefined });
+  }
+
   return (
-    <div className="app-shell">
+    <div className="app-shell specide-workbench">
       <header className="app-header">
         <a className="brand" href="/" aria-label="specIDE">
-          <span className="brand-symbol">
-            <FileText size={19} />
+          <span className="workbench-logo" aria-hidden="true">
+            <FileText size={34} />
+            <span>
+              <GitFork size={17} />
+            </span>
           </span>
-          <span>
-            spec<span className="brand-ide">IDE</span>
-          </span>
+          <span>specIDE</span>
         </a>
-        <div className="header-divider" />
         <button
-          className="workspace-label workspace-picker"
-          title={workspace.data.path}
+          className="icon-button"
+          title={'Подключить репозиторий: ' + workspace.data.path}
           aria-label="Подключить репозиторий"
           disabled={locked}
           onClick={openConnection}
         >
-          <FolderOpen size={15} />{' '}
-          {workspace.data?.name ?? 'Рабочее пространство'}
-          <ChevronDown size={14} />
+          <FolderOpen size={17} />
         </button>
-        <span className="local-indicator">
-          <span /> Локально
-        </span>
+        <div className="workbench-save">
+          {dirty && !pending && (
+            <span
+              className="draft-dot"
+              title="Есть несохраненные изменения"
+              aria-label="Есть несохраненные изменения"
+            >
+              <Circle size={8} fill="currentColor" />
+            </span>
+          )}
+          {draft && (
+            <WorkbenchDropdown
+              className="workbench-status"
+              label={'Статус документа: ' + statusLabels[draft.metadata.status]}
+              disabled={locked || !!editorError}
+              trigger={
+                <>
+                  <span>{statusLabels[draft.metadata.status]}</span>
+                  <ChevronDown size={14} />
+                </>
+              }
+            >
+              {(close) =>
+                Object.entries(statusLabels).map(([value, label]) => (
+                  <button
+                    type="button"
+                    key={value}
+                    aria-current={value === draft.metadata.status || undefined}
+                    onClick={() => {
+                      updateMetadata('status', value);
+                      close();
+                    }}
+                  >
+                    <span>{label}</span>
+                    {value === draft.metadata.status && <Check size={15} />}
+                  </button>
+                ))
+              }
+            </WorkbenchDropdown>
+          )}
+          {pending ? (
+            <button
+              className="save-button"
+              disabled={busy || workspaceChanged}
+              onClick={() => void checkSave()}
+            >
+              <RefreshCw size={15} />
+              Проверить
+            </button>
+          ) : null}
+        </div>
       </header>
       <div className={'workspace-grid ' + (!sidebar ? 'sidebar-hidden' : '')}>
-        {sidebar && (
-          <aside className="sidebar">
-            <div className="sidebar-title">
-              <span>Документы</span>
-              <span className="count">{documents.length}</span>
+        {sidebar ? (
+          <aside
+            className="sidebar workbench-tree"
+            aria-label="Дерево требований"
+          >
+            <div className="tree-toolbar">
+              <button
+                className="icon-button"
+                title="Создать требование"
+                aria-label="Создать требование"
+                disabled={locked}
+                onClick={openCreate}
+              >
+                <FilePlus2 size={17} />
+              </button>
+              <button
+                className="icon-button"
+                title="Новая папка"
+                aria-label="Новая папка"
+                disabled={locked}
+                onClick={() => setFolderOpen(true)}
+              >
+                <FolderPlus size={17} />
+              </button>
+              <button
+                className="icon-button"
+                title="Свернуть папки"
+                aria-label="Свернуть папки"
+                onClick={() =>
+                  tree.current
+                    ?.querySelectorAll('details')
+                    .forEach((el) => (el.open = false))
+                }
+              >
+                <ChevronsDownUp size={16} />
+              </button>
+              <button
+                className="icon-button"
+                title="Поиск требований"
+                aria-label="Поиск требований"
+                aria-expanded={searchOpen}
+                onClick={() => {
+                  setSearchOpen(!searchOpen);
+                  setSearch('');
+                }}
+              >
+                <Search size={16} />
+              </button>
+              <button
+                className="icon-button tree-visibility"
+                title="Скрыть дерево"
+                aria-label="Скрыть дерево"
+                onClick={() => setSidebar(false)}
+              >
+                <PanelLeftClose size={17} />
+              </button>
             </div>
-            <label className="search">
-              <Search size={16} />
-              <input
-                aria-label="Поиск документов"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Поиск документов"
+            {searchOpen && (
+              <label className="search">
+                <Search size={15} />
+                <input
+                  autoFocus
+                  aria-label="Поиск документов"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Поиск документов"
+                />
+              </label>
+            )}
+            <nav ref={tree} aria-label="Папки и документы">
+              <DocumentTree
+                documents={filtered}
+                folders={search ? [] : folders}
+                selected={selected}
+                selectedFolder={pickedFolder}
+                changes={git.data?.changes ?? []}
+                disabled={locked}
+                onSelect={(id) => {
+                  select(id);
+                  setFolderChoice('');
+                }}
+                onFolder={setFolderChoice}
               />
-            </label>
-            <nav aria-label="Требования">
-              {kinds.map((kind) => {
-                const items = filtered.filter(
-                  (doc) => doc.metadata.type === kind,
-                );
-                return (
-                  <section className="document-group" key={kind}>
-                    <div className="group-title">
-                      <ChevronRight size={13} />
-                      <span>{kindLabels[kind]}</span>
-                      <span>{items.length}</span>
-                    </div>
-                    {items.map((doc) => (
-                      <button
-                        key={doc.path}
-                        className={
-                          'document-item ' +
-                          (selected === doc.metadata.id ? 'selected' : '')
-                        }
-                        aria-current={
-                          selected === doc.metadata.id ? 'page' : undefined
-                        }
-                        disabled={locked}
-                        onClick={() => select(doc.metadata.id)}
-                      >
-                        <span className={'kind-mark ' + kind}>
-                          {doc.metadata.id.split('-')[0]}
-                        </span>
-                        <span className="document-item-text">
-                          <span className="doc-id">{doc.metadata.id}</span>
-                          <span className="doc-title">
-                            {doc.metadata.title}
-                          </span>
-                        </span>
-                        {selected === doc.metadata.id && (
-                          <span className="selected-dot" />
-                        )}
-                      </button>
-                    ))}
-                  </section>
-                );
-              })}
             </nav>
             {listing.isPending && (
               <p className="sidebar-note">Загрузка документов…</p>
@@ -561,8 +691,8 @@ function WorkspaceEditor({
             {!!listing.data?.issues.length && (
               <details className="document-issues">
                 <summary>
-                  <TriangleAlert size={14} /> Проблемы файлов:{' '}
-                  {listing.data.issues.length}
+                  <TriangleAlert size={14} />
+                  Проблемы файлов: {listing.data.issues.length}
                 </summary>
                 {listing.data.issues.map((issue) => (
                   <p key={issue.path}>
@@ -573,108 +703,29 @@ function WorkspaceEditor({
                 ))}
               </details>
             )}
-            <footer className="sidebar-footer">
-              <FolderOpen size={14} />
-              <span>Рабочее пространство</span>
-            </footer>
           </aside>
-        )}
-        <main className="main">
-          <div className="document-bar">
+        ) : (
+          <aside
+            className="sidebar workbench-tree tree-collapsed"
+            aria-label="Дерево требований"
+          >
             <button
               className="icon-button"
-              title={sidebar ? 'Скрыть документы' : 'Показать документы'}
-              aria-label={sidebar ? 'Скрыть документы' : 'Показать документы'}
-              onClick={() => setSidebar(!sidebar)}
+              title="Показать дерево"
+              aria-label="Показать дерево"
+              onClick={() => setSidebar(true)}
             >
-              {sidebar ? (
-                <PanelLeftClose size={18} />
-              ) : (
-                <PanelLeftOpen size={18} />
-              )}
+              <PanelLeftOpen size={17} />
             </button>
-            <div className="breadcrumbs">
-              <span>Требования</span>
-              <ChevronRight size={13} />
-              <span>{selected ?? 'Документ'}</span>
-            </div>
-            <div className="document-actions">
-              <button
-                className="icon-button git-open-button"
-                title="Git"
-                aria-label="Открыть Git"
-                disabled={locked}
-                onClick={() => setGitOpen(true)}
-              >
-                <GitBranch size={18} />
-                {!!git.data?.changes.length && (
-                  <span className="git-change-count">
-                    {git.data.changes.length}
-                  </span>
-                )}
-              </button>
-              <button
-                className="icon-button"
-                title="Создать требование"
-                aria-label="Создать требование"
-                disabled={locked}
-                onClick={openCreate}
-              >
-                <FilePlus2 size={18} />
-              </button>
-              <span className={'save-state ' + (dirty ? 'unsaved' : '')}>
-                {busy ? (
-                  <LoaderCircle className="spin" size={14} />
-                ) : pending ? (
-                  <TriangleAlert size={14} />
-                ) : dirty ? (
-                  <Circle size={9} fill="currentColor" />
-                ) : (
-                  <Check size={14} />
-                )}
-                <span>
-                  {busy
-                    ? 'Сохранение…'
-                    : pending
-                      ? 'Нужно подтверждение'
-                      : dirty
-                        ? 'Не сохранено'
-                        : saved
-                          ? 'Сохранено'
-                          : ''}
-                </span>
-              </span>
-              {pending ? (
-                <button
-                  className="save-button"
-                  onClick={() => void checkSave()}
-                  disabled={busy}
-                >
-                  <RefreshCw size={15} /> Проверить
-                </button>
-              ) : (
-                <button
-                  className="save-button"
-                  onClick={() => void submit()}
-                  disabled={
-                    !dirty ||
-                    locked ||
-                    !!editorError ||
-                    reloadRequired ||
-                    !draft?.metadata.title.trim()
-                  }
-                >
-                  <Save size={15} /> Сохранить
-                </button>
-              )}
-            </div>
-          </div>
+          </aside>
+        )}
+        <main className="main workbench-editor">
           {workspaceChanged && (
             <div className="error-banner" role="alert">
               <TriangleAlert size={17} />
               <span>
-                Репозиторий переключен в другой вкладке. Несохраненный текст
-                остался в редакторе.
+                Ветка или репозиторий изменились. Несохраненный текст остался в
+                редакторе.
               </span>
               <button onClick={() => window.location.reload()}>
                 <RefreshCw size={14} />
@@ -723,143 +774,115 @@ function WorkspaceEditor({
               <p>В рабочем пространстве пока нет доступных требований.</p>
             </div>
           )}
-          {draft &&
-            saved &&
-            draft.metadata.type === 'system' &&
-            !document.isError && (
-              <div className="document-layout">
-                <article className="document-canvas">
-                  <div className="document-heading">
-                    <div className="document-eyebrow">
-                      <span className={'type-label ' + draft.metadata.type}>
-                        {draft.metadata.id}
-                      </span>
-                      <span className={'status-label ' + draft.metadata.status}>
-                        <span />
-                        {statusLabels[draft.metadata.status]}
-                      </span>
-                    </div>
-                    <input
-                      className="title-input"
-                      aria-label="Название документа"
-                      value={draft.metadata.title}
-                      disabled={locked || !!editorError}
-                      maxLength={200}
-                      onChange={(e) => updateMetadata('title', e.target.value)}
-                      placeholder="Название требования"
-                    />
-                    <div className="document-subtitle">
-                      <FileText size={13} />
-                      <span>{saved.path}</span>
-                    </div>
-                  </div>
-                  <MarkdownEditor
-                    key={saved.path + ':' + saved.version + ':' + editorEpoch}
-                    markdown={draft.body}
-                    readOnly={locked || !!editorError}
-                    onChange={(body) => {
-                      setDraft((current) =>
-                        current ? { ...current, body } : current,
-                      );
-                      setMessage('');
-                    }}
-                    onError={setEditorError}
-                  />
-                </article>
-                <aside className="properties" aria-label="Свойства документа">
-                  <div className="properties-title">Свойства</div>
-                  <label>
-                    Идентификатор
-                    <input value={draft.metadata.id} readOnly />
-                  </label>
-                  <label>
-                    Тип
-                    <div className="property-value">
-                      {kindLabels[draft.metadata.type]}
-                    </div>
-                  </label>
-                  <label>
-                    Статус
-                    <select
-                      aria-label="Статус"
-                      value={draft.metadata.status}
-                      disabled={locked || !!editorError}
-                      onChange={(e) => updateMetadata('status', e.target.value)}
-                    >
-                      {Object.entries(statusLabels).map(([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Ответственный
-                    <input
-                      aria-label="Ответственный"
-                      value={draft.metadata.owner ?? ''}
-                      disabled={locked || !!editorError}
-                      maxLength={160}
-                      onChange={(e) => updateMetadata('owner', e.target.value)}
-                      placeholder="Не назначен"
-                    />
-                  </label>
-                  <div className="properties-divider" />
-                  <div className="properties-title muted-title">Документ</div>
-                  <div className="property-row">
-                    <span>Формат</span>
-                    <b>Markdown</b>
-                  </div>
-                  <div className="property-row">
-                    <span>Версия файла</span>
-                    <code title={saved.version}>
-                      {saved.version.slice(0, 8)}
-                    </code>
-                  </div>
-                  <button
-                    className="text-button reload-button"
-                    disabled={locked}
-                    onClick={() => void reload()}
-                  >
-                    <RefreshCw size={14} /> Перечитать файл
-                    <ArrowRight size={14} />
-                  </button>
-                </aside>
+          {draft && saved && !document.isError && (
+            <article className="document-canvas">
+              <div className="document-heading">
+                <nav
+                  className="workbench-breadcrumbs"
+                  aria-label="Расположение документа"
+                >
+                  <FolderTree size={14} />
+                  <span>Документы</span>
+                  {folderTrail(documentFolder).map((part) => (
+                    <span key={part.path}>
+                      <ChevronRight size={13} />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSidebar(true);
+                          reveal(part.path);
+                        }}
+                      >
+                        {part.name}
+                      </button>
+                    </span>
+                  ))}
+                </nav>
+                <input
+                  className="title-input"
+                  aria-label="Название документа"
+                  value={draft.metadata.title}
+                  disabled={locked || !!editorError}
+                  maxLength={200}
+                  onChange={(event) =>
+                    updateMetadata('title', event.target.value)
+                  }
+                  placeholder="Название требования"
+                />
               </div>
-            )}
-          <footer className="status-bar">
-            <span>
-              {git.data?.available && (
-                <span className="git-footer-branch">
-                  <GitBranch size={11} />
-                  {git.data.branch ?? git.data.head?.slice(0, 8)}
-                </span>
-              )}
-              <span className="connection-dot" />
-              {workspace.isSuccess
-                ? 'Рабочее пространство подключено'
-                : 'Подключение…'}
-            </span>
-            <span>
-              {saved?.metadata.id ?? 'specIDE'}
-              <span className="status-separator">/</span>Markdown
-            </span>
-          </footer>
+              <MarkdownEditor
+                key={saved.path + ':' + saved.version + ':' + editorEpoch}
+                markdown={draft.body}
+                readOnly={locked || !!editorError}
+                onChange={(body) => {
+                  setDraft((current) =>
+                    current ? { ...current, body } : current,
+                  );
+                  setMessage('');
+                }}
+                onError={setEditorError}
+              />
+            </article>
+          )}
         </main>
+        <GitSidebar
+          status={git.data}
+          description={description}
+          onDescriptionChange={setDescription}
+          loadError={git.error?.message}
+          documents={documents}
+          disabled={locked}
+          dirty={dirty}
+          commitBlocked={commitBlocked}
+          onCommit={() => void openCommit()}
+          onBusy={setRepositoryBusy}
+          onOpen={(tab, path) => setGitOpen({ tab, path })}
+          onBranchChanged={() => {
+            allowNavigation.current = true;
+            window.location.reload();
+          }}
+        />
       </div>
       {createOpen && (
         <CreateDocumentDialog
+          folders={folders}
+          initialFolder={initialFolder}
           onClose={() => setCreateOpen(false)}
           onCreated={created}
         />
       )}
+      {folderOpen && (
+        <CreateFolderDialog
+          folders={folders}
+          initialFolder={initialFolder}
+          onClose={() => setFolderOpen(false)}
+          onCreated={(path) => {
+            setFolderOpen(false);
+            setFolderChoice(path);
+            client.setQueryData<DocumentList>(
+              ['documents', 'system'],
+              (previous) => ({
+                documents: previous?.documents ?? [],
+                issues: previous?.issues ?? [],
+                folders: [...new Set([...(previous?.folders ?? []), path])],
+              }),
+            );
+            void client.invalidateQueries({ queryKey: ['documents'] });
+          }}
+        />
+      )}
       {gitOpen && (
         <GitPanel
-          onClose={() => setGitOpen(false)}
+          initialTab={gitOpen.tab}
+          description={description}
+          onDescriptionChange={setDescription}
+          initialPath={gitOpen.path}
+          titles={titles}
+          onClose={() => setGitOpen(null)}
           hasUnsavedChanges={dirty}
-          onCommitted={() => {
-            void client.invalidateQueries({ queryKey: ['git'] });
-          }}
+          onCommitted={() =>
+            void client.invalidateQueries({ queryKey: ['git', 'status'] })
+          }
         />
       )}
       {connectOpen && (
