@@ -1,12 +1,15 @@
+# Go
+/bin/
+coverage.out
+
+# Web
 node_modules/
-.next/
-dist/
-coverage/
+web/dist/
+
+# Runtime state
+/data/
 .specide/
-*.tsbuildinfo
+
 .env
 .env.local
 .DS_Store
-apps/web/next-env.d.ts
-/examples/workspace/requirements/business/
-/examples/workspace/tests/test-cases/
