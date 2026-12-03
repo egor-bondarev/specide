@@ -25,22 +25,23 @@ export function FileTree({ nodes, activePath, onOpen }: Props) {
       if (node.kind === "folder") {
         const isOpen = !closed.has(node.path);
         return (
-          <li key={node.path} role="treeitem" aria-expanded={isOpen}>
-            <button className="row folder" style={indent} onClick={() => toggle(node.path)}>
+          <li key={node.path}>
+            <button className="row folder" style={indent} aria-expanded={isOpen} onClick={() => toggle(node.path)}>
               <span className={`twist ${isOpen ? "open" : ""}`}>
                 <Icon name="chevronRight" size={14} />
               </span>
               <Icon name="folder" size={16} />
               <span className="row-name">{node.name}</span>
             </button>
-            {isOpen && <ul role="group">{render(node.children, level + 1)}</ul>}
+            {isOpen && <ul>{render(node.children, level + 1)}</ul>}
           </li>
         );
       }
       const active = node.path === activePath;
       return (
-        <li key={node.path} role="treeitem" aria-selected={active}>
+        <li key={node.path}>
           <button
+            aria-current={active ? "page" : undefined}
             className={`row file ${active ? "active" : ""}`}
             style={{ paddingLeft: 30 + level * 16 }}
             title={node.path}
@@ -54,7 +55,7 @@ export function FileTree({ nodes, activePath, onOpen }: Props) {
     });
 
   return (
-    <ul className="tree" role="tree" aria-label="Файлы">
+    <ul className="tree" aria-label="Файлы">
       {render(nodes, 0)}
     </ul>
   );

@@ -2,9 +2,10 @@
 :root {
   --text: #1f2328;
   --muted: #3c4551;
-  --subtle: #6b7480;
+  --subtle: #646d79;
   --border: #e3e5e8;
-  --control-border: #d0d4da;
+  /* 3.27:1 on white: control edges must meet the 3:1 non-text contrast bar. */
+  --control-border: #878f99;
   --rail-bg: #f6f7f9;
   --hover: #e8eaee;
   --selected: #dde5fb;
@@ -20,7 +21,7 @@
 html, body, #root { height: 100%; }
 body { margin: 0; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: #fff; }
 button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; padding: 0; }
-button:disabled { cursor: default; }
+button:disabled { cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
@@ -34,6 +35,7 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 .spacer { flex: 1; }
 .btn { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--control-border); background: #fff; font-weight: 500; font-size: 14px; white-space: nowrap; }
 .btn:hover:not(:disabled) { background: #f0f2f5; }
+.btn:active:not(:disabled) { background: var(--hover); }
 .btn:disabled { color: var(--subtle); background: var(--rail-bg); }
 .branch-name { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 16px; font-size: 13px; font-weight: 500; white-space: nowrap; }
@@ -41,9 +43,10 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 
 .menu-anchor { position: relative; }
 .menu { position: absolute; top: 46px; left: 0; z-index: 10; min-width: 280px; padding: 6px; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12); }
-.menu-title { padding: 6px 12px; font-size: 12px; font-weight: 600; color: var(--subtle); text-transform: uppercase; letter-spacing: 0.04em; }
+.menu-title { padding: 6px 12px; font-size: 12.5px; font-weight: 600; color: var(--subtle); }
 .mi { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 12px; text-align: left; font-size: 13.5px; border-radius: 6px; }
 .mi:hover { background: #f0f2f5; }
+.mi:active { background: var(--hover); }
 .mi .check { width: 18px; display: inline-flex; color: var(--accent); }
 .mi-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mi-hint { font-size: 12px; color: var(--subtle); }
@@ -51,7 +54,6 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 /* Left rail and panel */
 .railbar { width: 64px; flex: none; background: var(--rail-bg); padding: 8px; display: flex; flex-direction: column; gap: 4px; align-items: center; border-right: 1px solid var(--border); }
 .rail { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 48px; height: 56px; border-radius: 8px; font-size: 10.5px; font-weight: 500; color: var(--muted); }
-.rail:hover { background: var(--hover); }
 .rail.on { background: var(--selected); color: var(--accent-text); }
 .panel { width: 300px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--rail-bg); }
 .phead { display: flex; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 14px; flex: none; }
@@ -60,6 +62,7 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 .tree, .tree ul { list-style: none; margin: 0; padding: 0; }
 .row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; text-align: left; font-size: 13.5px; padding-right: 12px; border-radius: 6px; }
 .row:hover { background: var(--hover); }
+.row:active { background: #dde0e5; }
 .row.folder { color: var(--muted); font-weight: 500; }
 .row.active { background: var(--selected); }
 .row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -69,12 +72,12 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 /* Main area */
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .fileview { display: flex; flex-direction: column; height: 100%; }
-.tabs { display: flex; height: 44px; border-bottom: 1px solid var(--border); padding: 0 8px; flex: none; }
-.tab { display: flex; align-items: center; gap: 8px; padding: 0 14px; font-size: 13.5px; font-weight: 500; border-bottom: 2px solid transparent; }
-.tab.active { border-bottom-color: var(--accent); }
+.file-title { display: flex; align-items: center; gap: 8px; height: 44px; margin: 0; padding: 0 22px; border-bottom: 1px solid var(--border); font-size: 14px; font-weight: 600; flex: none; }
 .modebar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--border); flex: none; }
 .segs { display: inline-flex; padding: 3px; background: #eef0f3; border-radius: 8px; }
 .seg { height: 30px; padding: 0 12px; font-size: 13px; font-weight: 500; color: var(--muted); border-radius: 6px; }
+.seg:hover:not([aria-pressed="true"]) { background: #e3e6ea; }
+.seg:active { background: #d9dde2; }
 .seg[aria-pressed="true"] { background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14); }
 .seg:disabled { color: #9aa1ab; }
 .commit { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--subtle); }
@@ -116,7 +119,7 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 .hint { margin: 0 0 12px; font-size: 13px; color: var(--subtle); }
 .source { margin: 0; padding: 12px 0; list-style: none; counter-reset: line; background: #fbfbfc; border: 1px solid var(--border); border-radius: 8px; font-family: var(--mono); font-size: 13.5px; line-height: 1.6; }
 .source li { counter-increment: line; display: flex; padding-right: 16px; }
-.source li::before { content: counter(line); width: 48px; flex: none; padding-right: 16px; text-align: right; color: #9aa1ab; user-select: none; }
+.source li::before { content: counter(line); width: 48px; flex: none; padding-right: 16px; text-align: right; color: var(--subtle); user-select: none; }
 .source code { white-space: pre-wrap; word-break: break-word; }
 
 .empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--subtle); font-size: 14px; }
@@ -126,9 +129,9 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 /* Login and signed-in user */
 .btn.primary { justify-content: center; background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.primary:hover:not(:disabled) { background: var(--accent-text); }
+.btn.primary:active:not(:disabled) { background: #172e7f; }
 .btn.primary:disabled { color: #fff; background: var(--subtle); border-color: var(--subtle); }
-/* #878f99 on white is 3.27:1: an input's edge must meet the 3:1 non-text contrast bar. */
-.input { height: 40px; padding: 0 12px; border: 1px solid #878f99; border-radius: 8px; font: inherit; font-size: 14px; color: var(--text); background: #fff; }
+.input { height: 40px; padding: 0 12px; border: 1px solid var(--control-border); border-radius: 8px; font: inherit; font-size: 14px; color: var(--text); background: #fff; }
 .input:focus-visible { outline-offset: 0; }
 .login { flex: 1; overflow: auto; display: flex; justify-content: center; padding: 72px 16px 32px; }
 .login-form { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 8px; }
@@ -139,3 +142,9 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 .login-form .btn { margin-top: 16px; }
 .user { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.25; font-size: 13.5px; }
 .user-role { font-size: 12.5px; color: var(--subtle); }
+
+.logout-error { margin: 0; max-width: 220px; font-size: 13px; color: var(--danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  .twist { transition: none; }
+}

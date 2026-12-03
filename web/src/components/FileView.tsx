@@ -32,12 +32,10 @@ export function FileView({ path, file, loading, error, onLink }: Props) {
 
   return (
     <div className="fileview">
-      <div className="tabs">
-        <div className="tab active" title={path}>
-          <Icon name="file" size={15} />
-          {name}
-        </div>
-      </div>
+      <h1 className="file-title" title={path}>
+        <Icon name="file" size={15} />
+        {name}
+      </h1>
       <div className="modebar">
         <div className="segs" role="group" aria-label="Режим">
           {(

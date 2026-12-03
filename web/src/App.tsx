@@ -15,11 +15,18 @@ export function App() {
 
   if (me.isPending) return <p className="status">Загрузка…</p>;
   if (me.error) return <p className="status error" role="alert">{errorText(me.error)}</p>;
-  if (!me.data) return <Login onSignedIn={(user) => queryClient.setQueryData(["me"], user)} />;
+  if (!me.data) {
+    const signIn = (user: User) => {
+      // Nothing of the previous user's workspace is mounted now, so this drops all of their data.
+      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+      queryClient.setQueryData(["me"], user);
+    };
+    return <Login onSignedIn={signIn} />;
+  }
 
   const logout = async () => {
     await api.logout();
-    queryClient.clear();
+    // Not clear(): it detaches the mounted "me" observer, and the login screen never shows.
     queryClient.setQueryData(["me"], null);
   };
   // key: a different user starts from a clean workspace.
@@ -62,19 +69,20 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
         onLogout={onLogout}
       />
       <div className="body">
-        <nav className="railbar" aria-label="Панели">
-          <button className="rail on" aria-pressed="true">
+        {/* One panel so far: a label, not a switch. It becomes a button when a second panel arrives. */}
+        <div className="railbar">
+          <div className="rail on">
             <Icon name="files" />
             Файлы
-          </button>
-        </nav>
+          </div>
+        </div>
         <aside className="panel">
           <div className="phead">Файлы</div>
           <div className="panel-body">
             {branches.error && <p className="status error" role="alert">{errorText(branches.error)}</p>}
             {files.isPending && branch && <p className="status">Загрузка…</p>}
             {files.error && <p className="status error" role="alert">{errorText(files.error)}</p>}
-            {files.data && files.data.files.length === 0 && <p className="status">В ветке нет .md-файлов.</p>}
+            {files.data && files.data.files.length === 0 && <p className="status">В ветке нет .md-файлов. Выберите другую ветку в меню сверху.</p>}
             <FileTree
               key={branch}
               nodes={tree}
