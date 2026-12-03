@@ -1,0 +1,25 @@
+meta {
+  name: Commit - file changed since the user saw it is refused
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/commit
+  body: json
+  auth: none
+}
+
+body:json {
+  {}
+}
+
+script:pre-request {
+  // Never a real commit: it would stay in the dev clone and be pushed later.
+  req.setBody({ message: "Edited from Bruno", files: [{ path: bru.getEnvVar("filePath"), blob: bru.getVar("blob") }] });
+}
+
+assert {
+  res.status: eq 409
+  res.body.code: eq FILE_CHANGED
+}

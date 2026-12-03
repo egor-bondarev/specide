@@ -34,6 +34,7 @@ const messages: Record<ApiError["code"], string> = {
   BRANCH_NOT_FOUND: "Такой ветки нет в репозитории.",
   FILE_NOT_FOUND: "Этого файла нет в выбранной ветке.",
   UNSUPPORTED_FILE: "Этот файл нельзя открыть: поддерживаются .md-файлы в UTF-8 размером до 5 МБ.",
+  INVALID_COMMIT: "Коммиту нужны сообщение и хотя бы один файл.",
   FILE_CHANGED: "Файл уже сохранён в другой вкладке. Скопируйте свои правки и обновите страницу.",
   INTERNAL: "Ошибка сервера. Попробуйте ещё раз.",
 };
@@ -65,11 +66,14 @@ export const api = {
   },
   listBranches: async () => unwrap(await client.GET("/api/branches")),
   listFiles: async (branch: string) => unwrap(await client.GET("/api/files", { params: { query: { branch } } })),
-  getFile: async (branch: string, path: string) =>
-    unwrap(await client.GET("/api/file", { params: { query: { branch, path } } })),
+  /** getFile with ref "HEAD" reads the last commit, the base of a diff. */
+  getFile: async (branch: string, path: string, ref?: "HEAD") =>
+    unwrap(await client.GET("/api/file", { params: { query: { branch, path, ref } } })),
   status: async () => unwrap(await client.GET("/api/status")),
   saveFile: async (path: string, content: string, baseBlob: string) =>
     unwrap(await client.PUT("/api/file", { params: { query: { path } }, body: { content, baseBlob } })),
+  commit: async (message: string, files: { path: string; blob: string }[]) =>
+    unwrap(await client.POST("/api/commit", { body: { message, files } })),
   restoreFile: async (path: string) =>
     unwrap(
       await client.POST("/api/file/restore", {

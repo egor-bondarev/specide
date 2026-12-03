@@ -129,6 +129,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Commit selected files of the editor's clone
+         * @description Commits the listed files, authored by the signed-in user. Each file
+         *     carries the blob from the status the user saw; when a file has
+         *     changed since, nothing is committed and the answer is 409
+         *     FILE_CHANGED. Files not listed stay uncommitted.
+         */
+        post: operations["commit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/status": {
         parameters: {
             query?: never;
@@ -202,6 +225,8 @@ export interface components {
             path: string;
             /** @enum {string} */
             state: "modified" | "added" | "deleted";
+            /** @description Hash of the file on disk; absent for a deleted file. Send it back on commit. */
+            blob?: string;
         };
         Status: {
             /** @description Branch checked out in the clone; only it can be edited */
@@ -209,9 +234,23 @@ export interface components {
             /** @description Files with uncommitted changes */
             files: components["schemas"]["ChangedFile"][];
         };
+        CommitRequest: {
+            /** @description Commit message, at most 10000 bytes; surrounding whitespace is trimmed */
+            message: string;
+            files: components["schemas"]["CommitFile"][];
+        };
+        CommitFile: {
+            path: string;
+            /** @description blob from the status the user saw; empty string for a deleted file */
+            blob: string;
+        };
+        CommitResult: {
+            /** @description Full SHA of the new commit */
+            commit: string;
+        };
         Error: {
             /** @enum {string} */
-            code: "INVALID_REQUEST" | "UNSUPPORTED_MEDIA_TYPE" | "INVALID_CREDENTIALS" | "UNAUTHENTICATED" | "FORBIDDEN" | "INVALID_BRANCH" | "INVALID_PATH" | "BRANCH_NOT_FOUND" | "FILE_NOT_FOUND" | "UNSUPPORTED_FILE" | "FILE_CHANGED" | "INTERNAL";
+            code: "INVALID_REQUEST" | "UNSUPPORTED_MEDIA_TYPE" | "INVALID_CREDENTIALS" | "UNAUTHENTICATED" | "FORBIDDEN" | "INVALID_BRANCH" | "INVALID_PATH" | "BRANCH_NOT_FOUND" | "FILE_NOT_FOUND" | "UNSUPPORTED_FILE" | "FILE_CHANGED" | "INVALID_COMMIT" | "INTERNAL";
             message: string;
         };
     };
@@ -370,6 +409,11 @@ export interface operations {
                 branch: components["parameters"]["BranchQuery"];
                 /** @description File path relative to the repository root, for example specs/payments/limits.md */
                 path: components["parameters"]["PathQuery"];
+                /**
+                 * @description HEAD reads the file as committed, without saved edits: the base
+                 *     of a diff. Without it an editor reads their saved edits.
+                 */
+                ref?: "HEAD";
             };
             header?: never;
             path?: never;
@@ -451,6 +495,36 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            415: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    commit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommitRequest"];
+            };
+        };
+        responses: {
+            /** @description The new commit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             415: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };

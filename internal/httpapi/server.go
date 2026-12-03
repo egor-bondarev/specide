@@ -33,6 +33,8 @@ type Workspaces interface {
 	WriteFile(ctx context.Context, user int64, path, content, baseBlob string) (gitservice.File, error)
 	Restore(ctx context.Context, user int64, path string) (gitservice.File, error)
 	Status(ctx context.Context, user int64) (gitservice.Status, error)
+	ReadCommitted(ctx context.Context, user int64, branch, path string) (gitservice.File, error)
+	Commit(ctx context.Context, user int64, author gitservice.Author, message string, files []gitservice.CommitFile) (string, error)
 }
 
 // NewHandler returns the HTTP handler for all /api routes. secureCookie
@@ -93,7 +95,10 @@ func (s *server) ListFiles(ctx context.Context, req ListFilesRequestObject) (Lis
 }
 
 func (s *server) GetFile(ctx context.Context, req GetFileRequestObject) (GetFileResponseObject, error) {
-	f, err := s.readFile(ctx, req.Params.Branch, req.Params.Path)
+	if req.Params.Ref != nil && !req.Params.Ref.Valid() {
+		return GetFile400JSONResponse{ErrorJSONResponse{Code: INVALIDREQUEST, Message: "ref must be HEAD"}}, nil
+	}
+	f, err := s.readFile(ctx, req.Params.Branch, req.Params.Path, req.Params.Ref != nil)
 	if err != nil {
 		status, body := s.mapError(ctx, err)
 		switch status {
@@ -120,9 +125,14 @@ func (s *server) listFiles(ctx context.Context, branch string) (gitservice.Tree,
 	return s.repo.ListFiles(ctx, branch)
 }
 
-func (s *server) readFile(ctx context.Context, branch, path string) (gitservice.File, error) {
+// committed reads the file without saved edits; in the mirror there are none.
+func (s *server) readFile(ctx context.Context, branch, path string, committed bool) (gitservice.File, error) {
 	if u := currentSession(ctx).user; u.Role == store.Editor {
-		f, err := s.clones.ReadFile(ctx, u.ID, branch, path)
+		read := s.clones.ReadFile
+		if committed {
+			read = s.clones.ReadCommitted
+		}
+		f, err := read(ctx, u.ID, branch, path)
 		if !errors.Is(err, gitservice.ErrNotCheckedOut) {
 			return f, err
 		}
@@ -184,9 +194,37 @@ func (s *server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 	}
 	files := make([]ChangedFile, 0, len(st.Files))
 	for _, f := range st.Files {
-		files = append(files, ChangedFile{Path: f.Path, State: ChangedFileState(f.State)})
+		cf := ChangedFile{Path: f.Path, State: ChangedFileState(f.State)}
+		if f.Blob != "" {
+			cf.Blob = &f.Blob
+		}
+		files = append(files, cf)
 	}
 	return GetStatus200JSONResponse{Branch: st.Branch, Files: files}, nil
+}
+
+func (s *server) Commit(ctx context.Context, req CommitRequestObject) (CommitResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return Commit403JSONResponse(forbidden), nil
+	}
+	files := make([]gitservice.CommitFile, 0, len(req.Body.Files))
+	for _, f := range req.Body.Files {
+		files = append(files, gitservice.CommitFile{Path: f.Path, Blob: f.Blob})
+	}
+	commit, err := s.clones.Commit(ctx, u.ID, gitservice.Author{Name: u.Name, Email: u.Email}, req.Body.Message, files)
+	if err != nil {
+		status, body := s.mapError(ctx, err)
+		switch status {
+		case http.StatusBadRequest:
+			return Commit400JSONResponse{body}, nil
+		case http.StatusConflict:
+			return Commit409JSONResponse(body), nil
+		default:
+			return Commit500JSONResponse(body), nil
+		}
+	}
+	return Commit200JSONResponse{Commit: commit}, nil
 }
 
 func fileContent(f gitservice.File) FileContent {
@@ -213,6 +251,8 @@ func (s *server) mapError(ctx context.Context, err error) (int, ErrorJSONRespons
 		return http.StatusNotFound, ErrorJSONResponse{Code: BRANCHNOTFOUND, Message: err.Error()}
 	case errors.Is(err, gitservice.ErrFileNotFound):
 		return http.StatusNotFound, ErrorJSONResponse{Code: FILENOTFOUND, Message: err.Error()}
+	case errors.Is(err, gitservice.ErrInvalidCommit):
+		return http.StatusBadRequest, ErrorJSONResponse{Code: INVALIDCOMMIT, Message: err.Error()}
 	case errors.Is(err, gitservice.ErrFileChanged):
 		return http.StatusConflict, ErrorJSONResponse{Code: FILECHANGED, Message: err.Error()}
 	default:

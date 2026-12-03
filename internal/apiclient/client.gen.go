@@ -43,6 +43,7 @@ const (
 	FORBIDDEN            ErrorCode = "FORBIDDEN"
 	INTERNAL             ErrorCode = "INTERNAL"
 	INVALIDBRANCH        ErrorCode = "INVALID_BRANCH"
+	INVALIDCOMMIT        ErrorCode = "INVALID_COMMIT"
 	INVALIDCREDENTIALS   ErrorCode = "INVALID_CREDENTIALS"
 	INVALIDPATH          ErrorCode = "INVALID_PATH"
 	INVALIDREQUEST       ErrorCode = "INVALID_REQUEST"
@@ -65,6 +66,8 @@ func (e ErrorCode) Valid() bool {
 	case INTERNAL:
 		return true
 	case INVALIDBRANCH:
+		return true
+	case INVALIDCOMMIT:
 		return true
 	case INVALIDCREDENTIALS:
 		return true
@@ -101,6 +104,21 @@ func (e UserRole) Valid() bool {
 	}
 }
 
+// Defines values for GetFileParamsRef.
+const (
+	HEAD GetFileParamsRef = "HEAD"
+)
+
+// Valid indicates whether the value is a known member of the GetFileParamsRef enum.
+func (e GetFileParamsRef) Valid() bool {
+	switch e {
+	case HEAD:
+		return true
+	default:
+		return false
+	}
+}
+
 // Branch defines model for Branch.
 type Branch struct {
 	// Commit Full SHA of the branch tip
@@ -118,12 +136,35 @@ type BranchList struct {
 
 // ChangedFile defines model for ChangedFile.
 type ChangedFile struct {
+	// Blob Hash of the file on disk; absent for a deleted file. Send it back on commit.
+	Blob  *string          `json:"blob,omitempty"`
 	Path  string           `json:"path"`
 	State ChangedFileState `json:"state"`
 }
 
 // ChangedFileState defines model for ChangedFile.State.
 type ChangedFileState string
+
+// CommitFile defines model for CommitFile.
+type CommitFile struct {
+	// Blob blob from the status the user saw; empty string for a deleted file
+	Blob string `json:"blob"`
+	Path string `json:"path"`
+}
+
+// CommitRequest defines model for CommitRequest.
+type CommitRequest struct {
+	Files []CommitFile `json:"files"`
+
+	// Message Commit message, at most 10000 bytes; surrounding whitespace is trimmed
+	Message string `json:"message"`
+}
+
+// CommitResult defines model for CommitResult.
+type CommitResult struct {
+	// Commit Full SHA of the new commit
+	Commit string `json:"commit"`
+}
 
 // Error defines model for Error.
 type Error struct {
@@ -208,7 +249,14 @@ type GetFileParams struct {
 
 	// Path File path relative to the repository root, for example specs/payments/limits.md
 	Path PathQuery `form:"path" json:"path"`
+
+	// Ref HEAD reads the file as committed, without saved edits: the base
+	// of a diff. Without it an editor reads their saved edits.
+	Ref *GetFileParamsRef `form:"ref,omitempty" json:"ref,omitempty"`
 }
+
+// GetFileParamsRef defines parameters for GetFile.
+type GetFileParamsRef string
 
 // SaveFileParams defines parameters for SaveFile.
 type SaveFileParams struct {
@@ -227,6 +275,9 @@ type ListFilesParams struct {
 	// Branch Branch name, for example main or feature/payments-limits
 	Branch BranchQuery `form:"branch" json:"branch"`
 }
+
+// CommitJSONRequestBody defines body for Commit for application/json ContentType.
+type CommitJSONRequestBody = CommitRequest
 
 // SaveFileJSONRequestBody defines body for SaveFile for application/json ContentType.
 type SaveFileJSONRequestBody = SaveFileRequest
@@ -313,6 +364,30 @@ type ClientInterface interface {
 	// Corresponds with GET /api/branches (the `ListBranches` operationId).
 	ListBranches(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// CommitWithBody Commit selected files of the editor's clone
+	//
+	// Commits the listed files, authored by the signed-in user. Each file
+	// carries the blob from the status the user saw; when a file has
+	// changed since, nothing is committed and the answer is 409
+	// FILE_CHANGED. Files not listed stay uncommitted.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/commit (the `Commit` operationId).
+	CommitWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// Commit Commit selected files of the editor's clone
+	//
+	// Commits the listed files, authored by the signed-in user. Each file
+	// carries the blob from the status the user saw; when a file has
+	// changed since, nothing is committed and the answer is 409
+	// FILE_CHANGED. Files not listed stay uncommitted.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/commit (the `Commit` operationId).
+	Commit(ctx context.Context, body CommitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetFile Read a markdown file from a branch
 	//
 	// Corresponds with GET /api/file (the `GetFile` operationId).
@@ -385,6 +460,50 @@ type ClientInterface interface {
 // Corresponds with GET /api/branches (the `ListBranches` operationId).
 func (c *Client) ListBranches(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListBranchesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CommitWithBody Commit selected files of the editor's clone
+//
+// Commits the listed files, authored by the signed-in user. Each file
+// carries the blob from the status the user saw; when a file has
+// changed since, nothing is committed and the answer is 409
+// FILE_CHANGED. Files not listed stay uncommitted.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/commit (the `Commit` operationId).
+func (c *Client) CommitWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCommitRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// Commit Commit selected files of the editor's clone
+//
+// Commits the listed files, authored by the signed-in user. Each file
+// carries the blob from the status the user saw; when a file has
+// changed since, nothing is committed and the answer is 409
+// FILE_CHANGED. Files not listed stay uncommitted.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/commit (the `Commit` operationId).
+func (c *Client) Commit(ctx context.Context, body CommitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCommitRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -588,6 +707,46 @@ func NewListBranchesRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewCommitRequest calls the generic Commit builder with application/json body
+func NewCommitRequest(server string, body CommitJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCommitRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCommitRequestWithBody constructs an http.Request for the Commit method, with any body, and a specified content type
+func NewCommitRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/commit"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetFileRequest constructs an http.Request for the GetFile method
 func NewGetFileRequest(server string, params *GetFileParams) (*http.Request, error) {
 	var err error
@@ -630,6 +789,18 @@ func NewGetFileRequest(server string, params *GetFileParams) (*http.Request, err
 			for _, qp := range strings.Split(queryFrag, "&") {
 				rawQueryFragments = append(rawQueryFragments, qp)
 			}
+		}
+
+		if params.Ref != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "ref", *params.Ref, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
 		}
 
 		if encoded := queryValues.Encode(); encoded != "" {
@@ -981,6 +1152,30 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/branches (the `ListBranches` operationId).
 	ListBranchesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListBranchesResponse, error)
 
+	// CommitWithBodyWithResponse Commit selected files of the editor's clone
+	//
+	// Commits the listed files, authored by the signed-in user. Each file
+	// carries the blob from the status the user saw; when a file has
+	// changed since, nothing is committed and the answer is 409
+	// FILE_CHANGED. Files not listed stay uncommitted.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/commit (the `Commit` operationId).
+	CommitWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CommitResponse, error)
+
+	// CommitWithResponse Commit selected files of the editor's clone
+	//
+	// Commits the listed files, authored by the signed-in user. Each file
+	// carries the blob from the status the user saw; when a file has
+	// changed since, nothing is committed and the answer is 409
+	// FILE_CHANGED. Files not listed stay uncommitted.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/commit (the `Commit` operationId).
+	CommitWithResponse(ctx context.Context, body CommitJSONRequestBody, reqEditors ...RequestEditorFn) (*CommitResponse, error)
+
 	// GetFileWithResponse Read a markdown file from a branch
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -1109,6 +1304,89 @@ func (r ListBranchesResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListBranchesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CommitResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *CommitResult
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CommitResponse) GetJSON200() *CommitResult {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r CommitResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r CommitResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r CommitResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CommitResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r CommitResponse) GetJSON415() *Error {
+	return r.JSON415
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r CommitResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r CommitResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CommitResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CommitResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CommitResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -1694,6 +1972,42 @@ func (c *ClientWithResponses) ListBranchesWithResponse(ctx context.Context, reqE
 	return ParseListBranchesResponse(rsp)
 }
 
+// CommitWithBodyWithResponse Commit selected files of the editor's clone
+//
+// Commits the listed files, authored by the signed-in user. Each file
+// carries the blob from the status the user saw; when a file has
+// changed since, nothing is committed and the answer is 409
+// FILE_CHANGED. Files not listed stay uncommitted.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/commit (the `Commit` operationId).
+func (c *ClientWithResponses) CommitWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CommitResponse, error) {
+	rsp, err := c.CommitWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCommitResponse(rsp)
+}
+
+// CommitWithResponse Commit selected files of the editor's clone
+//
+// Commits the listed files, authored by the signed-in user. Each file
+// carries the blob from the status the user saw; when a file has
+// changed since, nothing is committed and the answer is 409
+// FILE_CHANGED. Files not listed stay uncommitted.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/commit (the `Commit` operationId).
+func (c *ClientWithResponses) CommitWithResponse(ctx context.Context, body CommitJSONRequestBody, reqEditors ...RequestEditorFn) (*CommitResponse, error) {
+	rsp, err := c.Commit(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCommitResponse(rsp)
+}
+
 // GetFileWithResponse Read a markdown file from a branch
 //
 // Returns a wrapper object for the known response body format(s).
@@ -1859,6 +2173,74 @@ func ParseListBranchesResponse(rsp *http.Response) (*ListBranchesResponse, error
 			return nil, err
 		}
 		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCommitResponse parses an HTTP response from a CommitWithResponse call
+func ParseCommitResponse(rsp *http.Response) (*CommitResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CommitResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CommitResult
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Error

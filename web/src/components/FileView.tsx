@@ -3,12 +3,13 @@ import { errorText, type FileContent } from "../api/client";
 import { splitFrontmatter } from "../markdown/frontmatter";
 import type { LinkTarget } from "../markdown/links";
 import { preserveSource } from "../markdown/preserve";
+import { diffLines } from "../markdown/diff";
 import { Icon } from "./Icon";
 
 // Milkdown is most of the bundle; load it only when the visual mode is shown.
 const VisualView = lazy(() => import("./VisualView").then((m) => ({ default: m.VisualView })));
 
-type Mode = "visual" | "markdown";
+export type Mode = "visual" | "markdown" | "changes";
 
 /** Edit is how an editable file is saved and restored; null means read-only. */
 export type Edit = {
@@ -26,10 +27,13 @@ type Props = {
   onLink: (target: LinkTarget) => void;
   edit: Edit | null;
   onDirty: (dirty: boolean) => void;
+  mode: Mode;
+  onMode: (mode: Mode) => void;
+  /** The file in the last commit, for the "changes" mode. */
+  base: { file: FileContent | undefined; error: string | null };
 };
 
-export function FileView({ path, file, loading, error, onLink, edit, onDirty }: Props) {
-  const [mode, setMode] = useState<Mode>("visual");
+export function FileView({ path, file, loading, error, onLink, edit, onDirty, mode, onMode, base }: Props) {
   // The draft remembers its path, so opening another file never shows it.
   const [draft, setDraft] = useState<{ path: string; text: string } | null>(null);
   const [busy, setBusy] = useState<"save" | "restore" | null>(null);
@@ -129,9 +133,10 @@ export function FileView({ path, file, loading, error, onLink, edit, onDirty }: 
             [
               ["visual", "Визуальный"],
               ["markdown", "Markdown"],
+              ...(edit ? ([["changes", "Сравнение"]] as const) : []),
             ] as const
           ).map(([m, label]) => (
-            <button key={m} className="seg" aria-pressed={mode === m} onClick={() => setMode(m)}>
+            <button key={m} className="seg" aria-pressed={mode === m} onClick={() => onMode(m)}>
               {label}
             </button>
           ))}
@@ -175,7 +180,9 @@ export function FileView({ path, file, loading, error, onLink, edit, onDirty }: 
         )}
         {shown &&
           !loading &&
-          (mode === "visual" ? (
+          (mode === "changes" && edit && file ? (
+            <Changes file={file} base={base} dirty={dirty} />
+          ) : mode === "visual" ? (
             <Visual key={`${path}:${version}`} file={shown} onLink={onLink} onChange={change} flushRef={flushRef} />
           ) : (
             <Source file={shown} onChange={change} />
@@ -225,6 +232,42 @@ function Properties({ frontmatter }: { frontmatter: string }) {
       <pre>{yaml}</pre>
       <p className="props-hint">Свойства правятся в режиме Markdown.</p>
     </details>
+  );
+}
+
+function Changes({ file, base, dirty }: { file: FileContent; base: Props["base"]; dirty: boolean }) {
+  if (base.error) return <p className="status error" role="alert">{base.error}</p>;
+  if (!base.file) return <p className="status">Загрузка…</p>;
+  const hunks = diffLines(base.file.content, file.content);
+  return (
+    <>
+      <p className="hint">
+        {dirty
+          ? "Сравнение с последним коммитом по сохранённой версии: несохранённых правок здесь нет."
+          : "Сравнение с последним коммитом."}
+      </p>
+      {hunks.length === 0 ? (
+        <p className="status">С последнего коммита файл не менялся.</p>
+      ) : (
+        <div className="diff" aria-label={`Изменения в ${file.path.split("/").pop()}`}>
+          {hunks.map((hunk, i) => (
+            <ol className="hunk" key={i}>
+              {hunk.map((line, k) => (
+                <li key={k} className={`dl ${line.kind}`}>
+                  <span className="ln">{line.kind !== "add" ? line.oldNo : ""}</span>
+                  <span className="ln">{line.kind !== "del" ? line.newNo : ""}</span>
+                  <span className="sign" aria-hidden="true">
+                    {line.kind === "add" ? "+" : line.kind === "del" ? "−" : ""}
+                  </span>
+                  {line.kind !== "same" && <span className="sr-only">{line.kind === "add" ? "добавлено: " : "удалено: "}</span>}
+                  <code>{line.text || " "}</code>
+                </li>
+              ))}
+            </ol>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 

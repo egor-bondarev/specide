@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +22,18 @@ var (
 	// ErrFileChanged means the file on disk is not the version the edit was
 	// based on: another tab saved it first.
 	ErrFileChanged = errors.New("file changed since it was read")
+	// ErrInvalidCommit means the commit request itself is wrong: no message or no files.
+	ErrInvalidCommit = errors.New("invalid commit")
 )
+
+// Committer is who git records as the committer; the author is the user.
+const (
+	CommitterName  = "Spec IDE"
+	CommitterEmail = "specide@localhost"
+)
+
+// MaxCommitMessage limits the commit message, in bytes.
+const MaxCommitMessage = 10_000
 
 // File states reported by Status.
 const (
@@ -30,10 +42,18 @@ const (
 	StateDeleted  = "deleted"
 )
 
-// ChangedFile is a file with uncommitted changes.
+// ChangedFile is a file with uncommitted changes. Blob is the hash of the
+// file on disk, empty for a deleted file.
 type ChangedFile struct {
 	Path  string
 	State string
+	Blob  string
+}
+
+// Author is the user a commit is made for.
+type Author struct {
+	Name  string
+	Email string
 }
 
 // Status is the checked-out branch of a clone and its uncommitted changes.
@@ -222,11 +242,133 @@ func (c *Clones) Status(ctx context.Context, user int64) (Status, error) {
 		return Status{}, err
 	}
 	defer cl.mu.Unlock()
+	return c.status(ctx, cl)
+}
+
+func (c *Clones) status(ctx context.Context, cl *clone) (Status, error) {
 	out, err := c.mirror.git.Run(ctx, cl.dir, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
 	if err != nil {
 		return Status{}, fmt.Errorf("status: %w", err)
 	}
-	return parseStatus(out)
+	st, err := parseStatus(out)
+	if err != nil {
+		return Status{}, err
+	}
+	var present []int
+	args := []string{"hash-object", "--no-filters", "--"}
+	for i, f := range st.Files {
+		if f.State != StateDeleted {
+			present = append(present, i)
+			args = append(args, f.Path)
+		}
+	}
+	if len(present) == 0 {
+		return st, nil
+	}
+	out, err = c.mirror.git.Run(ctx, cl.dir, args...)
+	if err != nil {
+		return Status{}, fmt.Errorf("hash changed files: %w", err)
+	}
+	blobs := strings.Fields(string(out))
+	if len(blobs) != len(present) {
+		return Status{}, fmt.Errorf("hash changed files: got %d hashes for %d files", len(blobs), len(present))
+	}
+	for k, i := range present {
+		st.Files[i].Blob = blobs[k]
+	}
+	return st, nil
+}
+
+// ReadCommitted reads path as committed at HEAD of the clone of user, the
+// base of a diff, when branch is checked out there.
+func (c *Clones) ReadCommitted(ctx context.Context, user int64, branch, path string) (File, error) {
+	if err := checkMarkdownPath(path); err != nil {
+		return File{}, err
+	}
+	cl, err := c.open(ctx, user)
+	if err != nil {
+		return File{}, err
+	}
+	defer cl.mu.Unlock()
+	commit, err := c.checkedOut(ctx, cl, branch)
+	if err != nil {
+		return File{}, err
+	}
+	return readCommitted(ctx, c.mirror.git, cl.dir, commit, branch, path)
+}
+
+// CommitFile is a file to commit and the blob the user saw in the diff.
+type CommitFile struct {
+	Path string
+	Blob string
+}
+
+// Commit commits the selected files of the clone of user and returns the new
+// commit. Every file must still be in the state the user saw: its status blob
+// equals Blob (empty for a deleted file), otherwise ErrFileChanged. Other
+// changed files stay uncommitted.
+func (c *Clones) Commit(ctx context.Context, user int64, author Author, message string, files []CommitFile) (string, error) {
+	message = strings.TrimSpace(message)
+	switch {
+	case message == "":
+		return "", fmt.Errorf("%w: the message is empty", ErrInvalidCommit)
+	case len(message) > MaxCommitMessage:
+		return "", fmt.Errorf("%w: the message is longer than %d bytes", ErrInvalidCommit, MaxCommitMessage)
+	case len(files) == 0:
+		return "", fmt.Errorf("%w: no files selected", ErrInvalidCommit)
+	}
+	for _, f := range files {
+		if err := checkMarkdownPath(f.Path); err != nil {
+			return "", err
+		}
+	}
+	cl, err := c.open(ctx, user)
+	if err != nil {
+		return "", err
+	}
+	defer cl.mu.Unlock()
+	st, err := c.status(ctx, cl)
+	if err != nil {
+		return "", err
+	}
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		i := slices.IndexFunc(st.Files, func(cf ChangedFile) bool { return cf.Path == f.Path })
+		if i < 0 || st.Files[i].Blob != f.Blob {
+			return "", fmt.Errorf("%w: %s", ErrFileChanged, f.Path)
+		}
+		paths = append(paths, f.Path)
+	}
+
+	git := c.mirror.git
+	git.Env = append(slices.Clone(git.Env),
+		"GIT_AUTHOR_NAME="+author.Name, "GIT_AUTHOR_EMAIL="+author.Email,
+		"GIT_COMMITTER_NAME="+CommitterName, "GIT_COMMITTER_EMAIL="+CommitterEmail,
+	)
+	// The index belongs to the server: start from HEAD so only the selected files go in.
+	if _, err := git.Run(ctx, cl.dir, "reset", "--quiet"); err != nil {
+		return "", fmt.Errorf("commit: %w", err)
+	}
+	if _, err := git.Run(ctx, cl.dir, append([]string{"add", "--all", "--"}, paths...)...); err != nil {
+		return "", c.abortCommit(ctx, cl, err)
+	}
+	// Hooks and signing come from the server's git config, not from the analyst: keep them out.
+	if _, err := git.Run(ctx, cl.dir, "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "--message="+message); err != nil {
+		return "", c.abortCommit(ctx, cl, err)
+	}
+	out, err := git.Run(ctx, cl.dir, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("commit: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// abortCommit empties the index after a failed commit and returns err.
+func (c *Clones) abortCommit(ctx context.Context, cl *clone, err error) error {
+	if _, rerr := c.mirror.git.Run(ctx, cl.dir, "reset", "--quiet"); rerr != nil {
+		return fmt.Errorf("commit: %w; reset index: %v", err, rerr)
+	}
+	return fmt.Errorf("commit: %w", err)
 }
 
 // parseStatus parses `git status --porcelain=v2 --branch -z`.

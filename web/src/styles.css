@@ -57,6 +57,8 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 .railbar { width: 64px; flex: none; background: var(--rail-bg); padding: 8px; display: flex; flex-direction: column; gap: 4px; align-items: center; border-right: 1px solid var(--border); }
 .rail { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 48px; height: 56px; border-radius: 8px; font-size: 10.5px; font-weight: 500; color: var(--muted); }
 .rail.on { background: var(--selected); color: var(--accent-text); }
+button.rail:hover:not(.on) { background: var(--hover); }
+button.rail:active:not(.on) { background: #dde0e5; }
 .panel { width: 300px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--rail-bg); }
 .phead { display: flex; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 14px; flex: none; }
 .panel-body { flex: 1; overflow: auto; padding: 8px; }
@@ -132,6 +134,32 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round
 .action-error { margin: 8px 16px; }
 .changed { width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--changed); flex: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Changes panel */
+.changes-branch { display: flex; align-items: center; gap: 6px; margin: 4px 8px 8px; font-size: 13px; color: var(--muted); }
+.change-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.change { display: flex; align-items: center; gap: 8px; padding-left: 8px; border-radius: 6px; }
+.change.active { background: var(--selected); }
+.change input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: none; }
+.change-name { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; min-height: 32px; padding-right: 8px; text-align: left; font-size: 13.5px; border-radius: 6px; }
+.change-name:hover { background: var(--hover); }
+.change-state { margin-left: auto; font-size: 12px; color: var(--muted); flex: none; }
+.commit-form { display: flex; flex-direction: column; gap: 8px; margin: 0 8px; }
+.commit-form label { font-size: 13px; font-weight: 500; }
+.commit-form textarea { padding: 8px 10px; resize: vertical; border: 1px solid var(--control-border); border-radius: 8px; font: inherit; font-size: 13.5px; background: #fff; color: var(--text); }
+.commit-form .hint { margin: 0; }
+
+/* Diff against the last commit */
+.diff { display: flex; flex-direction: column; gap: 12px; }
+.hunk { margin: 0; padding: 4px 0; list-style: none; background: #fbfbfc; border: 1px solid var(--border); border-radius: 8px; font-family: var(--mono); font-size: 13.5px; line-height: 1.6; overflow: hidden; }
+.dl { display: flex; padding-right: 16px; }
+.dl.add { background: var(--ok-bg); }
+.dl.del { background: #fdeeec; }
+.dl .ln { width: 40px; flex: none; padding-right: 8px; text-align: right; color: var(--subtle); user-select: none; }
+.dl .sign { width: 16px; flex: none; text-align: center; user-select: none; }
+.dl.add .sign { color: var(--ok-text); }
+.dl.del .sign { color: var(--danger); }
+.dl code { white-space: pre-wrap; word-break: break-word; }
+
 .source-edit { display: block; width: 100%; min-height: 60vh; padding: 12px 16px; resize: vertical; background: #fbfbfc; border: 1px solid var(--control-border); border-radius: 8px; font-family: var(--mono); font-size: 13.5px; line-height: 1.6; color: var(--text); }
 
 /* Login and signed-in user */

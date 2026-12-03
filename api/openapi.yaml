@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Spec IDE API
-  version: 0.4.1
+  version: 0.4.2
   description: |
     REST API of Spec IDE. A viewer reads branches, files and file contents
     from the server-side mirror of the remote repository. An editor has a
@@ -119,6 +119,15 @@ paths:
       parameters:
         - $ref: "#/components/parameters/BranchQuery"
         - $ref: "#/components/parameters/PathQuery"
+        - name: ref
+          in: query
+          required: false
+          description: |
+            HEAD reads the file as committed, without saved edits: the base
+            of a diff. Without it an editor reads their saved edits.
+          schema:
+            type: string
+            enum: [HEAD]
       responses:
         "200":
           description: File content
@@ -190,6 +199,40 @@ paths:
         "403":
           $ref: "#/components/responses/Error"
         "404":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/commit:
+    post:
+      operationId: commit
+      summary: Commit selected files of the editor's clone
+      description: |
+        Commits the listed files, authored by the signed-in user. Each file
+        carries the blob from the status the user saw; when a file has
+        changed since, nothing is committed and the answer is 409
+        FILE_CHANGED. Files not listed stay uncommitted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommitRequest"
+      responses:
+        "200":
+          description: The new commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitResult"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
           $ref: "#/components/responses/Error"
         "415":
           $ref: "#/components/responses/Error"
@@ -342,6 +385,9 @@ components:
         state:
           type: string
           enum: [modified, added, deleted]
+        blob:
+          type: string
+          description: Hash of the file on disk; absent for a deleted file. Send it back on commit.
     Status:
       type: object
       required: [branch, files]
@@ -354,6 +400,33 @@ components:
           description: Files with uncommitted changes
           items:
             $ref: "#/components/schemas/ChangedFile"
+    CommitRequest:
+      type: object
+      required: [message, files]
+      properties:
+        message:
+          type: string
+          description: Commit message, at most 10000 bytes; surrounding whitespace is trimmed
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommitFile"
+    CommitFile:
+      type: object
+      required: [path, blob]
+      properties:
+        path:
+          type: string
+        blob:
+          type: string
+          description: blob from the status the user saw; empty string for a deleted file
+    CommitResult:
+      type: object
+      required: [commit]
+      properties:
+        commit:
+          type: string
+          description: Full SHA of the new commit
     Error:
       type: object
       required: [code, message]
@@ -372,6 +445,7 @@ components:
             - FILE_NOT_FOUND
             - UNSUPPORTED_FILE
             - FILE_CHANGED
+            - INVALID_COMMIT
             - INTERNAL
         message:
           type: string

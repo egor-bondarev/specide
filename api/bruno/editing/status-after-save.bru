@@ -17,6 +17,8 @@ assert {
 
 tests {
   test("file is modified", () => {
-    expect(res.body.files).to.deep.include({ path: bru.getEnvVar("filePath"), state: "modified" });
+    const file = res.body.files.find((f) => f.path === bru.getEnvVar("filePath"));
+    expect(file.state).to.equal("modified");
+    expect(file.blob).to.be.a("string");
   });
 }

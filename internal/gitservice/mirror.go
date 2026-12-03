@@ -142,11 +142,16 @@ func (m *Mirror) ReadFile(ctx context.Context, branch, path string) (File, error
 	if err != nil {
 		return File{}, err
 	}
-	e, err := lookupFile(ctx, m.git, m.dir, commit, path)
+	return readCommitted(ctx, m.git, m.dir, commit, branch, path)
+}
+
+// readCommitted reads a markdown file as committed in commit.
+func readCommitted(ctx context.Context, git Runner, dir, commit, branch, path string) (File, error) {
+	e, err := lookupFile(ctx, git, dir, commit, path)
 	if err != nil {
 		return File{}, err
 	}
-	sizeOut, err := m.git.Run(ctx, m.dir, "cat-file", "-s", e.sha)
+	sizeOut, err := git.Run(ctx, dir, "cat-file", "-s", e.sha)
 	if err != nil {
 		return File{}, fmt.Errorf("read file size: %w", err)
 	}
@@ -157,7 +162,7 @@ func (m *Mirror) ReadFile(ctx context.Context, branch, path string) (File, error
 	if err := checkSize(size); err != nil {
 		return File{}, err
 	}
-	content, err := m.git.Run(ctx, m.dir, "cat-file", "blob", e.sha)
+	content, err := git.Run(ctx, dir, "cat-file", "blob", e.sha)
 	if err != nil {
 		return File{}, fmt.Errorf("read file: %w", err)
 	}

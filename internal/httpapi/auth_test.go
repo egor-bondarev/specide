@@ -68,6 +68,20 @@ var calls = map[string]caller{
 		require.NoError(t, err)
 		return r.StatusCode()
 	},
+	"commit": func(t *testing.T, a *testutil.API, c *apiclient.ClientWithResponses) int {
+		blob := testutil.Git(t, a.Remote.Dir, "rev-parse", "main:README.md")
+		saved, err := c.SaveFileWithResponse(context.Background(), &apiclient.SaveFileParams{Path: "README.md"},
+			apiclient.SaveFileJSONRequestBody{Content: "# Changed\n", BaseBlob: blob})
+		require.NoError(t, err)
+		if saved.JSON200 != nil {
+			blob = saved.JSON200.Blob
+		}
+		r, err := c.CommitWithResponse(context.Background(), apiclient.CommitJSONRequestBody{
+			Message: "Change readme", Files: []apiclient.CommitFile{{Path: "README.md", Blob: blob}},
+		})
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
 	"getStatus": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
 		r, err := c.GetStatusWithResponse(context.Background())
 		require.NoError(t, err)
@@ -89,6 +103,7 @@ var matrix = []struct {
 	{"saveFile", 401, 403, 200},
 	{"restoreFile", 401, 403, 200},
 	{"getStatus", 401, 403, 200},
+	{"commit", 401, 403, 200},
 }
 
 func TestAuthorizationMatrix(t *testing.T) {

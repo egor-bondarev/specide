@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiRequestError, type FileContent } from "../api/client";
-import { FileView, type Edit } from "./FileView";
+import { FileView, type Edit, type Mode } from "./FileView";
 
 afterEach(() => {
   cleanup();
@@ -11,16 +12,31 @@ afterEach(() => {
 
 const file: FileContent = { branch: "main", commit: "c0ffee1234", path: "specs/limits.md", blob: "b1", content: "# Лимиты\n" };
 
-function show(edit: Partial<Edit> | null, onDirty = vi.fn()) {
+function show(edit: Partial<Edit> | null, onDirty = vi.fn(), committed: FileContent = file) {
   const full: Edit | null = edit && {
     modified: false,
     save: vi.fn(async (content: string) => ({ ...file, blob: "b2", content })),
     restore: vi.fn(async () => file),
     ...edit,
   };
-  const at = (f: FileContent) => (
-    <FileView path={f.path} file={f} loading={false} error={null} onLink={vi.fn()} edit={full} onDirty={onDirty} />
-  );
+  function Harness({ f }: { f: FileContent }) {
+    const [mode, setMode] = useState<Mode>("visual");
+    return (
+      <FileView
+        path={f.path}
+        file={f}
+        loading={false}
+        error={null}
+        onLink={vi.fn()}
+        edit={full}
+        onDirty={onDirty}
+        mode={mode}
+        onMode={setMode}
+        base={{ file: committed, error: null }}
+      />
+    );
+  }
+  const at = (f: FileContent) => <Harness f={f} />;
   const view = render(at(file));
   const open = (f: FileContent) => view.rerender(at(f));
   fireEvent.click(screen.getByRole("button", { name: "Markdown" }));
@@ -103,5 +119,31 @@ describe("FileView editing", () => {
     show({ modified: false });
 
     expect(screen.getByRole("button", { name: "Откатить" })).toHaveProperty("disabled", true);
+  });
+});
+
+describe("FileView changes mode", () => {
+  test("a read-only file has no changes mode", () => {
+    show(null);
+
+    expect(screen.queryByRole("button", { name: "Сравнение" })).toBeNull();
+  });
+
+  test("shows what changed since the last commit, in words for screen readers too", () => {
+    show({ modified: true }, vi.fn(), { ...file, content: "# Лимиты старые\n" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Сравнение" }));
+
+    const diff = screen.getByLabelText("Изменения в limits.md");
+    expect(diff.querySelector(".dl.del")?.textContent).toBe("1−удалено: # Лимиты старые");
+    expect(diff.querySelector(".dl.add")?.textContent).toBe("1+добавлено: # Лимиты");
+  });
+
+  test("says so when the file has not changed", () => {
+    show({});
+
+    fireEvent.click(screen.getByRole("button", { name: "Сравнение" }));
+
+    expect(screen.getByText("С последнего коммита файл не менялся.")).toBeTruthy();
   });
 });

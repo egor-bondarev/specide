@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorText, type FileContent, type User } from "./api/client";
 import { buildTree } from "./tree";
 import { useSelection, type Selection } from "./url-state";
 import { TopBar } from "./components/TopBar";
 import { FileTree } from "./components/FileTree";
-import { FileView, type Edit } from "./components/FileView";
+import { FileView, type Edit, type Mode } from "./components/FileView";
+import { ChangesPanel } from "./components/ChangesPanel";
 import { Icon } from "./components/Icon";
 import { Login } from "./components/Login";
 
@@ -36,15 +37,20 @@ export function App() {
 function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<void> }) {
   const queryClient = useQueryClient();
   const [selection, rawSelect] = useSelection();
+  const [panel, setPanel] = useState<"files" | "changes">("files");
+  const [mode, setMode] = useState<Mode>("visual");
   const dirty = useRef(false);
+  const [isDirty, setIsDirty] = useState(false);
   const onDirty = useCallback((d: boolean) => {
     dirty.current = d;
+    setIsDirty(d);
   }, []);
   // Leaving a file with unsaved edits loses them, so ask first.
   const select = useCallback(
     (next: Selection, how?: "replace") => {
-      if (dirty.current && !window.confirm("В файле есть несохранённые правки. Уйти без сохранения?")) return;
+      if (dirty.current && !window.confirm("В файле есть несохранённые правки. Уйти без сохранения?")) return false;
       rawSelect(next, how);
+      return true;
     },
     [rawSelect],
   );
@@ -86,6 +92,23 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
       ? `Править можно только ветку ${status.data.branch}`
       : null;
 
+  // Only an editable file has a diff against the clone's last commit.
+  const fileMode: Mode = !editable && mode === "changes" ? "visual" : mode;
+  const base = useQuery({
+    queryKey: ["file", branch, selection.path, "HEAD"],
+    queryFn: () => api.getFile(branch!, selection.path!, "HEAD"),
+    enabled: editable && selection.path !== null && fileMode === "changes",
+  });
+
+  const commit = async (message: string, files: { path: string; blob: string }[]) => {
+    try {
+      return (await api.commit(message, files)).commit;
+    } finally {
+      // A commit moves HEAD, a refused one means the status is stale: refresh files, lists and diff bases.
+      await queryClient.invalidateQueries({ predicate: (q) => ["status", "file", "files"].includes(q.queryKey[0] as string) });
+    }
+  };
+
   const path = selection.path;
   const edit: Edit | null =
     editable && path
@@ -112,27 +135,57 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
         onLogout={onLogout}
       />
       <div className="body">
-        {/* One panel so far: a label, not a switch. It becomes a button when a second panel arrives. */}
-        <div className="railbar">
-          <div className="rail on">
-            <Icon name="files" />
-            Файлы
-          </div>
-        </div>
+        <nav className="railbar" aria-label="Панели">
+          {isEditor ? (
+            <>
+              <button className={`rail ${panel === "files" ? "on" : ""}`} aria-pressed={panel === "files"} onClick={() => setPanel("files")}>
+                <Icon name="files" />
+                Файлы
+              </button>
+              <button className={`rail ${panel === "changes" ? "on" : ""}`} aria-pressed={panel === "changes"} onClick={() => setPanel("changes")}>
+                <Icon name="commit" />
+                Изменения
+              </button>
+            </>
+          ) : (
+            // A viewer has one panel: a label, not a switch.
+            <div className="rail on">
+              <Icon name="files" />
+              Файлы
+            </div>
+          )}
+        </nav>
         <aside className="panel">
-          <div className="phead">Файлы</div>
+          <div className="phead">
+            {panel === "changes" ? `Изменения${status.data?.files.length ? ` (${status.data.files.length})` : ""}` : "Файлы"}
+          </div>
           <div className="panel-body">
-            {branches.error && <p className="status error" role="alert">{errorText(branches.error)}</p>}
-            {files.isPending && branch && <p className="status">Загрузка…</p>}
-            {files.error && <p className="status error" role="alert">{errorText(files.error)}</p>}
-            {files.data && files.data.files.length === 0 && <p className="status">В ветке нет .md-файлов. Выберите другую ветку в меню сверху.</p>}
-            <FileTree
-              key={branch}
-              nodes={tree}
-              activePath={selection.path}
-              modified={modified}
-              onOpen={(path) => select({ branch, path })}
-            />
+            {panel === "changes" ? (
+              <ChangesPanel
+                status={status.data}
+                error={status.error ? errorText(status.error) : null}
+                activePath={editable ? selection.path : null}
+                dirty={isDirty}
+                onOpen={(p) => {
+                  if (select({ branch: status.data!.branch, path: p })) setMode("changes");
+                }}
+                onCommit={commit}
+              />
+            ) : (
+              <>
+                {branches.error && <p className="status error" role="alert">{errorText(branches.error)}</p>}
+                {files.isPending && branch && <p className="status">Загрузка…</p>}
+                {files.error && <p className="status error" role="alert">{errorText(files.error)}</p>}
+                {files.data && files.data.files.length === 0 && <p className="status">В ветке нет .md-файлов. Выберите другую ветку в меню сверху.</p>}
+                <FileTree
+                  key={branch}
+                  nodes={tree}
+                  activePath={selection.path}
+                  modified={modified}
+                  onOpen={(path) => select({ branch, path })}
+                />
+              </>
+            )}
           </div>
         </aside>
         <main className="main">
@@ -147,6 +200,9 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
             }}
             edit={edit}
             onDirty={onDirty}
+            mode={fileMode}
+            onMode={setMode}
+            base={{ file: base.data, error: base.error ? errorText(base.error) : null }}
           />
         </main>
       </div>

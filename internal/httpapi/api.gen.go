@@ -44,6 +44,7 @@ const (
 	FORBIDDEN            ErrorCode = "FORBIDDEN"
 	INTERNAL             ErrorCode = "INTERNAL"
 	INVALIDBRANCH        ErrorCode = "INVALID_BRANCH"
+	INVALIDCOMMIT        ErrorCode = "INVALID_COMMIT"
 	INVALIDCREDENTIALS   ErrorCode = "INVALID_CREDENTIALS"
 	INVALIDPATH          ErrorCode = "INVALID_PATH"
 	INVALIDREQUEST       ErrorCode = "INVALID_REQUEST"
@@ -66,6 +67,8 @@ func (e ErrorCode) Valid() bool {
 	case INTERNAL:
 		return true
 	case INVALIDBRANCH:
+		return true
+	case INVALIDCOMMIT:
 		return true
 	case INVALIDCREDENTIALS:
 		return true
@@ -102,6 +105,21 @@ func (e UserRole) Valid() bool {
 	}
 }
 
+// Defines values for GetFileParamsRef.
+const (
+	HEAD GetFileParamsRef = "HEAD"
+)
+
+// Valid indicates whether the value is a known member of the GetFileParamsRef enum.
+func (e GetFileParamsRef) Valid() bool {
+	switch e {
+	case HEAD:
+		return true
+	default:
+		return false
+	}
+}
+
 // Branch defines model for Branch.
 type Branch struct {
 	// Commit Full SHA of the branch tip
@@ -119,12 +137,35 @@ type BranchList struct {
 
 // ChangedFile defines model for ChangedFile.
 type ChangedFile struct {
+	// Blob Hash of the file on disk; absent for a deleted file. Send it back on commit.
+	Blob  *string          `json:"blob,omitempty"`
 	Path  string           `json:"path"`
 	State ChangedFileState `json:"state"`
 }
 
 // ChangedFileState defines model for ChangedFile.State.
 type ChangedFileState string
+
+// CommitFile defines model for CommitFile.
+type CommitFile struct {
+	// Blob blob from the status the user saw; empty string for a deleted file
+	Blob string `json:"blob"`
+	Path string `json:"path"`
+}
+
+// CommitRequest defines model for CommitRequest.
+type CommitRequest struct {
+	Files []CommitFile `json:"files"`
+
+	// Message Commit message, at most 10000 bytes; surrounding whitespace is trimmed
+	Message string `json:"message"`
+}
+
+// CommitResult defines model for CommitResult.
+type CommitResult struct {
+	// Commit Full SHA of the new commit
+	Commit string `json:"commit"`
+}
 
 // Error defines model for Error.
 type Error struct {
@@ -209,7 +250,14 @@ type GetFileParams struct {
 
 	// Path File path relative to the repository root, for example specs/payments/limits.md
 	Path PathQuery `form:"path" json:"path"`
+
+	// Ref HEAD reads the file as committed, without saved edits: the base
+	// of a diff. Without it an editor reads their saved edits.
+	Ref *GetFileParamsRef `form:"ref,omitempty" json:"ref,omitempty"`
 }
+
+// GetFileParamsRef defines parameters for GetFile.
+type GetFileParamsRef string
 
 // SaveFileParams defines parameters for SaveFile.
 type SaveFileParams struct {
@@ -229,6 +277,9 @@ type ListFilesParams struct {
 	Branch BranchQuery `form:"branch" json:"branch"`
 }
 
+// CommitJSONRequestBody defines body for Commit for application/json ContentType.
+type CommitJSONRequestBody = CommitRequest
+
 // SaveFileJSONRequestBody defines body for SaveFile for application/json ContentType.
 type SaveFileJSONRequestBody = SaveFileRequest
 
@@ -240,6 +291,9 @@ type ServerInterface interface {
 	// ListBranches List branches of the remote repository
 	// (GET /api/branches)
 	ListBranches(w http.ResponseWriter, r *http.Request)
+	// Commit Commit selected files of the editor's clone
+	// (POST /api/commit)
+	Commit(w http.ResponseWriter, r *http.Request)
 	// GetFile Read a markdown file from a branch
 	// (GET /api/file)
 	GetFile(w http.ResponseWriter, r *http.Request, params GetFileParams)
@@ -289,6 +343,20 @@ func (siw *ServerInterfaceWrapper) ListBranches(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
+// Commit operation middleware
+func (siw *ServerInterfaceWrapper) Commit(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.Commit(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetFile operation middleware
 func (siw *ServerInterfaceWrapper) GetFile(w http.ResponseWriter, r *http.Request) {
 
@@ -320,6 +388,19 @@ func (siw *ServerInterfaceWrapper) GetFile(w http.ResponseWriter, r *http.Reques
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "ref" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "ref", r.URL.Query(), &params.Ref, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "ref"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ref", Err: err})
 		}
 		return
 	}
@@ -618,6 +699,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/file", wrapper.GetFile)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/file", wrapper.SaveFile)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/file/restore", wrapper.RestoreFile)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/commit", wrapper.Commit)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/status", wrapper.GetStatus)
 
 	return m
@@ -663,6 +745,112 @@ func (response ListBranches401JSONResponse) VisitListBranchesResponse(w http.Res
 type ListBranches500JSONResponse Error
 
 func (response ListBranches500JSONResponse) VisitListBranchesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CommitRequestObject struct {
+	Body *CommitJSONRequestBody
+}
+
+type CommitResponseObject interface {
+	VisitCommitResponse(w http.ResponseWriter) error
+}
+
+type Commit200JSONResponse CommitResult
+
+func (response Commit200JSONResponse) VisitCommitResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Commit400JSONResponse struct{ ErrorJSONResponse }
+
+func (response Commit400JSONResponse) VisitCommitResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Commit401JSONResponse Error
+
+func (response Commit401JSONResponse) VisitCommitResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Commit403JSONResponse Error
+
+func (response Commit403JSONResponse) VisitCommitResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Commit409JSONResponse Error
+
+func (response Commit409JSONResponse) VisitCommitResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Commit415JSONResponse Error
+
+func (response Commit415JSONResponse) VisitCommitResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Commit500JSONResponse Error
+
+func (response Commit500JSONResponse) VisitCommitResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -1339,6 +1527,9 @@ type StrictServerInterface interface {
 	// ListBranches List branches of the remote repository
 	// (GET /api/branches)
 	ListBranches(ctx context.Context, request ListBranchesRequestObject) (ListBranchesResponseObject, error)
+	// Commit Commit selected files of the editor's clone
+	// (POST /api/commit)
+	Commit(ctx context.Context, request CommitRequestObject) (CommitResponseObject, error)
 	// GetFile Read a markdown file from a branch
 	// (GET /api/file)
 	GetFile(ctx context.Context, request GetFileRequestObject) (GetFileResponseObject, error)
@@ -1424,6 +1615,37 @@ func (sh *strictHandler) ListBranches(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListBranchesResponseObject); ok {
 		if err := validResponse.VisitListBranchesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// Commit operation middleware
+func (sh *strictHandler) Commit(w http.ResponseWriter, r *http.Request) {
+	var request CommitRequestObject
+
+	var body CommitJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.Commit(ctx, request.(CommitRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "Commit")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CommitResponseObject); ok {
+		if err := validResponse.VisitCommitResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

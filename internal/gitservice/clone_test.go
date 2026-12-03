@@ -84,7 +84,7 @@ func TestWriteFile_SavesToWorkingTreeAndShowsInStatus(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, gitservice.Status{
 		Branch: "main",
-		Files:  []gitservice.ChangedFile{{Path: "specs/a.md", State: gitservice.StateModified}},
+		Files:  []gitservice.ChangedFile{{Path: "specs/a.md", State: gitservice.StateModified, Blob: saved.Blob}},
 	}, st)
 }
 
@@ -194,4 +194,109 @@ func TestClones_OtherBranchesAreNotCheckedOut(t *testing.T) {
 
 	require.ErrorIs(t, listErr, gitservice.ErrNotCheckedOut)
 	require.ErrorIs(t, readErr, gitservice.ErrNotCheckedOut)
+}
+
+var anna = gitservice.Author{Name: "Анна Петрова", Email: "anna@example.com"}
+
+// edit saves content to path in alice's clone and returns the new blob.
+func edit(t *testing.T, c *gitservice.Clones, path, content string) string {
+	t.Helper()
+	f, err := c.WriteFile(context.Background(), alice, path, content, read(t, c, alice, path).Blob)
+	require.NoError(t, err)
+	return f.Blob
+}
+
+func TestStatus_CarriesBlobOfFileOnDisk(t *testing.T) {
+	clones, _, _ := newClones(t)
+	blob := edit(t, clones, "specs/a.md", "draft\n")
+
+	st, err := clones.Status(context.Background(), alice)
+
+	require.NoError(t, err)
+	require.Equal(t, []gitservice.ChangedFile{{Path: "specs/a.md", State: gitservice.StateModified, Blob: blob}}, st.Files)
+}
+
+func TestReadCommitted_ReturnsLastCommitNotTheDraft(t *testing.T) {
+	clones, _, _ := newClones(t)
+	edit(t, clones, "specs/a.md", "draft\n")
+
+	f, err := clones.ReadCommitted(context.Background(), alice, "main", "specs/a.md")
+
+	require.NoError(t, err)
+	require.Equal(t, "# A\n", f.Content)
+}
+
+func TestCommit_CommitsOnlySelectedFilesAsTheUser(t *testing.T) {
+	clones, _, root := newClones(t)
+	blobA := edit(t, clones, "specs/a.md", "# A\n\nCommitted.\n")
+	edit(t, clones, "README.md", "not ready\n")
+
+	commit, err := clones.Commit(context.Background(), alice, anna, "  Describe limits  \n", []gitservice.CommitFile{{Path: "specs/a.md", Blob: blobA}})
+
+	require.NoError(t, err)
+	dir := filepath.Join(root, "1", "repo")
+	require.Equal(t, commit, testutil.Git(t, dir, "rev-parse", "HEAD"))
+	require.Equal(t, "Анна Петрова <anna@example.com>|Spec IDE <specide@localhost>|Describe limits",
+		testutil.Git(t, dir, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%B"))
+	require.Equal(t, "specs/a.md", testutil.Git(t, dir, "show", "--name-only", "--format=", "HEAD"))
+	require.Equal(t, "# A\n\nCommitted.", testutil.Git(t, dir, "show", "HEAD:specs/a.md"))
+	st, err := clones.Status(context.Background(), alice)
+	require.NoError(t, err)
+	require.Equal(t, []string{"README.md"}, paths(st))
+}
+
+func TestCommit_FileChangedAfterUserSawItIsRefused(t *testing.T) {
+	clones, _, root := newClones(t)
+	seen := edit(t, clones, "specs/a.md", "what the user saw\n")
+	edit(t, clones, "specs/a.md", "saved later in another tab\n")
+	dir := filepath.Join(root, "1", "repo")
+	head := testutil.Git(t, dir, "rev-parse", "HEAD")
+
+	_, err := clones.Commit(context.Background(), alice, anna, "msg", []gitservice.CommitFile{{Path: "specs/a.md", Blob: seen}})
+
+	require.ErrorIs(t, err, gitservice.ErrFileChanged)
+	require.Equal(t, head, testutil.Git(t, dir, "rev-parse", "HEAD"))
+	require.Empty(t, testutil.Git(t, dir, "diff", "--cached", "--name-only"), "the index stays empty")
+}
+
+func TestCommit_UnchangedFileIsRefused(t *testing.T) {
+	clones, _, _ := newClones(t)
+	blob := read(t, clones, alice, "specs/a.md").Blob
+
+	_, err := clones.Commit(context.Background(), alice, anna, "msg", []gitservice.CommitFile{{Path: "specs/a.md", Blob: blob}})
+
+	require.ErrorIs(t, err, gitservice.ErrFileChanged)
+}
+
+func TestCommit_InvalidRequests(t *testing.T) {
+	clones, _, _ := newClones(t)
+	blob := edit(t, clones, "specs/a.md", "draft\n")
+	one := []gitservice.CommitFile{{Path: "specs/a.md", Blob: blob}}
+
+	tests := []struct {
+		name    string
+		message string
+		files   []gitservice.CommitFile
+		want    error
+	}{
+		{"empty message", " \n ", one, gitservice.ErrInvalidCommit},
+		{"message too long", strings.Repeat("x", gitservice.MaxCommitMessage+1), one, gitservice.ErrInvalidCommit},
+		{"no files", "msg", nil, gitservice.ErrInvalidCommit},
+		{"path outside repository", "msg", []gitservice.CommitFile{{Path: "../a.md", Blob: blob}}, pathguard.ErrInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := clones.Commit(context.Background(), alice, anna, tt.message, tt.files)
+
+			require.ErrorIs(t, err, tt.want)
+		})
+	}
+}
+
+func paths(st gitservice.Status) []string {
+	var out []string
+	for _, f := range st.Files {
+		out = append(out, f.Path)
+	}
+	return out
 }
