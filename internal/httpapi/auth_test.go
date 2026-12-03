@@ -56,6 +56,23 @@ var calls = map[string]caller{
 		require.NoError(t, err)
 		return r.StatusCode()
 	},
+	"saveFile": func(t *testing.T, a *testutil.API, c *apiclient.ClientWithResponses) int {
+		blob := testutil.Git(t, a.Remote.Dir, "rev-parse", "main:README.md")
+		r, err := c.SaveFileWithResponse(context.Background(), &apiclient.SaveFileParams{Path: "README.md"},
+			apiclient.SaveFileJSONRequestBody{Content: "# Specs\n", BaseBlob: blob})
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
+	"restoreFile": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
+		r, err := c.RestoreFileWithResponse(context.Background(), &apiclient.RestoreFileParams{Path: "README.md"})
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
+	"getStatus": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
+		r, err := c.GetStatusWithResponse(context.Background())
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
 }
 
 // matrix is the role × operation table from ADR 0005, section API.
@@ -69,6 +86,9 @@ var matrix = []struct {
 	{"listBranches", 401, 200, 200},
 	{"listFiles", 401, 200, 200},
 	{"getFile", 401, 200, 200},
+	{"saveFile", 401, 403, 200},
+	{"restoreFile", 401, 403, 200},
+	{"getStatus", 401, 403, 200},
 }
 
 func TestAuthorizationMatrix(t *testing.T) {
@@ -119,7 +139,7 @@ func TestLogin_SetsHardenedSessionCookie(t *testing.T) {
 			require.NoError(t, err)
 			_, err = s.CreateUser(context.Background(), store.User{Login: "anna", Name: "Анна", Email: "anna@example.com", Role: store.Editor, PasswordHash: hash})
 			require.NoError(t, err)
-			srv := httptest.NewServer(httpapi.NewHandler(nil, s, slog.New(slog.NewTextHandler(io.Discard, nil)), secure))
+			srv := httptest.NewServer(httpapi.NewHandler(nil, nil, s, slog.New(slog.NewTextHandler(io.Discard, nil)), secure))
 			defer srv.Close()
 
 			resp, err := http.Post(srv.URL+"/api/login", "application/json", strings.NewReader(`{"login":"Anna","password":"pass-word-1"}`))

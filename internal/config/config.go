@@ -36,6 +36,11 @@ func (c Config) MirrorDir() string {
 	return filepath.Join(c.DataDir, "mirror.git")
 }
 
+// ClonesDir holds the working clones of editors, one directory per user.
+func (c Config) ClonesDir() string {
+	return filepath.Join(c.DataDir, "users")
+}
+
 // Load builds a Config from getenv, usually os.Getenv. It does not require
 // SPECIDE_REMOTE_URL: `specide user add` needs only the data directory.
 func Load(getenv func(string) string) (Config, error) {

@@ -1,0 +1,28 @@
+meta {
+  name: Save file - edit based on an old version is refused
+  type: http
+  seq: 4
+}
+
+put {
+  url: {{baseUrl}}/api/file?path={{filePath}}
+  body: json
+  auth: none
+}
+
+params:query {
+  path: {{filePath}}
+}
+
+body:json {
+  {}
+}
+
+script:pre-request {
+  req.setBody({ content: "lost edit\n", baseBlob: bru.getVar("blob") });
+}
+
+assert {
+  res.status: eq 409
+  res.body.code: eq FILE_CHANGED
+}

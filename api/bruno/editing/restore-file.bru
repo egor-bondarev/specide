@@ -1,0 +1,25 @@
+meta {
+  name: Restore file
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/file/restore?path={{filePath}}
+  body: json
+  auth: none
+}
+
+params:query {
+  path: {{filePath}}
+}
+
+body:json {
+  {}
+}
+
+assert {
+  res.status: eq 200
+  res.body.blob: eq {{blob}}
+}
+

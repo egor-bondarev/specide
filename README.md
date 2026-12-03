@@ -6,9 +6,9 @@ Self-hosted веб-редактор спецификаций поверх обы
 
 ## Состояние
 
-Версия 0.3: только чтение, вход по логину и паролю. Сервер держит зеркало remote-репозитория, отдаёт API и встроенный веб-интерфейс: выбор ветки, дерево `.md`-файлов, документ в визуальном режиме (Milkdown) и в режиме Markdown, свойства из frontmatter, переходы по ссылкам между спеками. Почему Milkdown — ADR 0005, раздел «Round-trip markdown».
+Версия 0.4.1: редактор правит и сохраняет файлы в своей копии репозитория, коммита пока нет. Сервер держит зеркало remote-репозитория, отдаёт API и встроенный веб-интерфейс: выбор ветки, дерево `.md`-файлов, документ в визуальном режиме (Milkdown) и в режиме Markdown, свойства из frontmatter, переходы по ссылкам между спеками. Почему Milkdown — ADR 0005, раздел «Round-trip markdown».
 
-Пользователи и сессии живут в SQLite (`data/specide.db`). Роли `editor` и `viewer` уже есть, но до версии 0.4 обе только читают.
+Пользователи и сессии живут в SQLite (`data/specide.db`). Читатель (`viewer`) видит запушенное состояние из зеркала. У редактора (`editor`) при первом обращении появляется свой клон в `data/users/<id>/repo`: он правит ветку, открытую в клоне, кнопкой «Сохранить» или `Ctrl/Cmd+S`, видит изменённые файлы в дереве и может откатить файл к последнему коммиту. Другие ветки редактор только читает, смена ветки появится в 0.4.3.
 
 ## Запуск
 
@@ -42,6 +42,7 @@ API напрямую. Без сессии любой запрос, кроме в
 curl -s -c jar -H 'Content-Type: application/json' -d '{"login":"anna","password":"..."}' localhost:8080/api/login
 curl -s -b jar localhost:8080/api/branches
 curl -s -b jar 'localhost:8080/api/file?branch=main&path=README.md'
+curl -s -b jar localhost:8080/api/status
 ```
 
 Конфигурация через окружение:
@@ -50,7 +51,7 @@ curl -s -b jar 'localhost:8080/api/file?branch=main&path=README.md'
 |---|---|---|
 | `SPECIDE_REMOTE_URL` | обязательна (`make run` подставляет этот репозиторий) | SSH- или HTTPS-адрес remote, либо локальный путь |
 | `SPECIDE_SSH_KEY_PATH` | ключи пользователя сервера | Приватный ключ для SSH-remote |
-| `SPECIDE_DATA_DIR` | `data` | Зеркало, база `specide.db`, позже клоны пользователей |
+| `SPECIDE_DATA_DIR` | `data` | Зеркало, база `specide.db`, клоны редакторов в `users/` |
 | `SPECIDE_LISTEN` | `127.0.0.1:8080` | Адрес HTTP-сервера |
 | `SPECIDE_FETCH_INTERVAL` | `1m` | Как часто зеркало забирает изменения remote |
 | `SPECIDE_COOKIE_SECURE` | `false` | Флаг `Secure` у cookie сессии; включить за HTTPS |
@@ -69,6 +70,8 @@ make generate
 ./bin/specide user add --login dev --name Dev --email dev@example.com --role editor
 SPECIDE_PASSWORD=... make bruno
 ```
+
+Папка `editing` коллекции (идёт до `session-end` с выходом) правит файл `filePath` в клоне `dev`, проверяет статус и откатывает правку, так что клон остаётся чистым.
 
 Тест `api/contract_test.go` падает, если для операции из `openapi.yaml` нет запроса в коллекции или запрос вызывает несуществующую операцию. Тест `TestAuthorizationMatrix_CoversEveryOperation` так же требует строку в матрице «роль × операция» для каждой операции.
 

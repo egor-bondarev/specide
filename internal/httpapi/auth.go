@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egor-bondarev/specide/internal/auth"
+	"github.com/egor-bondarev/specide/internal/gitservice"
 	"github.com/egor-bondarev/specide/internal/store"
 )
 
@@ -45,6 +46,8 @@ func (s *server) guard(next http.Handler) http.Handler {
 				return
 			}
 		}
+		// A saved file is at most MaxFileSize; JSON escaping can grow it, hence the headroom.
+		r.Body = http.MaxBytesReader(w, r.Body, 4*gitservice.MaxFileSize)
 		if publicPaths[r.URL.Path] {
 			next.ServeHTTP(w, r)
 			return

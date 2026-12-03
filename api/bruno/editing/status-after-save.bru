@@ -1,0 +1,22 @@
+meta {
+  name: Status shows the saved file
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/status
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.branch: eq {{branch}}
+}
+
+tests {
+  test("file is modified", () => {
+    expect(res.body.files).to.deep.include({ path: bru.getEnvVar("filePath"), state: "modified" });
+  });
+}

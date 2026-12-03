@@ -126,57 +126,26 @@ func (m *Mirror) ListFiles(ctx context.Context, branch string) (Tree, error) {
 	if err != nil {
 		return Tree{}, err
 	}
-	out, err := m.git.Run(ctx, m.dir, "ls-tree", "-r", "-z", "--full-tree", commit)
+	files, err := listMarkdown(ctx, m.git, m.dir, commit)
 	if err != nil {
-		return Tree{}, fmt.Errorf("list files: %w", err)
+		return Tree{}, err
 	}
-	tree := Tree{Branch: branch, Commit: commit, Files: []string{}}
-	for _, rec := range bytes.Split(out, []byte{0}) {
-		if len(rec) == 0 {
-			continue
-		}
-		e, err := parseTreeEntry(rec)
-		if err != nil {
-			return Tree{}, err
-		}
-		if e.isRegularFile() && pathguard.IsMarkdown(e.path) && pathguard.Check(e.path) == nil {
-			tree.Files = append(tree.Files, e.path)
-		}
-	}
-	return tree, nil
+	return Tree{Branch: branch, Commit: commit, Files: files}, nil
 }
 
 // ReadFile returns the content of a markdown file at the tip of branch.
 func (m *Mirror) ReadFile(ctx context.Context, branch, path string) (File, error) {
-	if err := pathguard.Check(path); err != nil {
+	if err := checkMarkdownPath(path); err != nil {
 		return File{}, err
-	}
-	if !pathguard.IsMarkdown(path) {
-		return File{}, fmt.Errorf("%w: only .md files are supported", ErrUnsupportedFile)
 	}
 	commit, err := m.resolve(ctx, branch)
 	if err != nil {
 		return File{}, err
 	}
-	out, err := m.git.Run(ctx, m.dir, "ls-tree", "-z", "--full-tree", commit, "--", path)
-	if err != nil {
-		return File{}, fmt.Errorf("read file: %w", err)
-	}
-	rec, _, _ := bytes.Cut(out, []byte{0})
-	if len(rec) == 0 {
-		return File{}, ErrFileNotFound
-	}
-	e, err := parseTreeEntry(rec)
+	e, err := lookupFile(ctx, m.git, m.dir, commit, path)
 	if err != nil {
 		return File{}, err
 	}
-	switch {
-	case e.typ == "tree":
-		return File{}, ErrFileNotFound
-	case !e.isRegularFile():
-		return File{}, fmt.Errorf("%w: not a regular file", ErrUnsupportedFile)
-	}
-
 	sizeOut, err := m.git.Run(ctx, m.dir, "cat-file", "-s", e.sha)
 	if err != nil {
 		return File{}, fmt.Errorf("read file size: %w", err)
@@ -185,16 +154,15 @@ func (m *Mirror) ReadFile(ctx context.Context, branch, path string) (File, error
 	if err != nil {
 		return File{}, fmt.Errorf("read file size: %w", err)
 	}
-	if size > MaxFileSize {
-		return File{}, fmt.Errorf("%w: file is larger than %d bytes", ErrUnsupportedFile, MaxFileSize)
+	if err := checkSize(size); err != nil {
+		return File{}, err
 	}
-
 	content, err := m.git.Run(ctx, m.dir, "cat-file", "blob", e.sha)
 	if err != nil {
 		return File{}, fmt.Errorf("read file: %w", err)
 	}
-	if !utf8.Valid(content) {
-		return File{}, fmt.Errorf("%w: file is not valid UTF-8", ErrUnsupportedFile)
+	if err := checkUTF8(content); err != nil {
+		return File{}, err
 	}
 	return File{Branch: branch, Commit: commit, Path: path, Blob: e.sha, Content: string(content)}, nil
 }
@@ -234,4 +202,74 @@ func parseTreeEntry(rec []byte) (treeEntry, error) {
 		return treeEntry{}, fmt.Errorf("ls-tree: unexpected record %q", rec)
 	}
 	return treeEntry{mode: fields[0], typ: fields[1], sha: fields[2], path: path}, nil
+}
+
+// listMarkdown lists markdown files of commit in the repository at dir,
+// sorted by path. Symlinks and paths that pathguard rejects are left out.
+func listMarkdown(ctx context.Context, git Runner, dir, commit string) ([]string, error) {
+	out, err := git.Run(ctx, dir, "ls-tree", "-r", "-z", "--full-tree", commit)
+	if err != nil {
+		return nil, fmt.Errorf("list files: %w", err)
+	}
+	files := []string{}
+	for _, rec := range bytes.Split(out, []byte{0}) {
+		if len(rec) == 0 {
+			continue
+		}
+		e, err := parseTreeEntry(rec)
+		if err != nil {
+			return nil, err
+		}
+		if e.isRegularFile() && pathguard.IsMarkdown(e.path) && pathguard.Check(e.path) == nil {
+			files = append(files, e.path)
+		}
+	}
+	return files, nil
+}
+
+// lookupFile finds path in commit and checks it is a regular file.
+func lookupFile(ctx context.Context, git Runner, dir, commit, path string) (treeEntry, error) {
+	out, err := git.Run(ctx, dir, "ls-tree", "-z", "--full-tree", commit, "--", path)
+	if err != nil {
+		return treeEntry{}, fmt.Errorf("read file: %w", err)
+	}
+	rec, _, _ := bytes.Cut(out, []byte{0})
+	if len(rec) == 0 {
+		return treeEntry{}, ErrFileNotFound
+	}
+	e, err := parseTreeEntry(rec)
+	if err != nil {
+		return treeEntry{}, err
+	}
+	switch {
+	case e.typ == "tree":
+		return treeEntry{}, ErrFileNotFound
+	case !e.isRegularFile():
+		return treeEntry{}, fmt.Errorf("%w: not a regular file", ErrUnsupportedFile)
+	}
+	return e, nil
+}
+
+func checkMarkdownPath(path string) error {
+	if err := pathguard.Check(path); err != nil {
+		return err
+	}
+	if !pathguard.IsMarkdown(path) {
+		return fmt.Errorf("%w: only .md files are supported", ErrUnsupportedFile)
+	}
+	return nil
+}
+
+func checkSize(size int) error {
+	if size > MaxFileSize {
+		return fmt.Errorf("%w: file is larger than %d bytes", ErrUnsupportedFile, MaxFileSize)
+	}
+	return nil
+}
+
+func checkUTF8(content []byte) error {
+	if !utf8.Valid(content) {
+		return fmt.Errorf("%w: file is not valid UTF-8", ErrUnsupportedFile)
+	}
+	return nil
 }

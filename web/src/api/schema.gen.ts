@@ -98,6 +98,46 @@ export interface paths {
         };
         /** Read a markdown file from a branch */
         get: operations["getFile"];
+        /**
+         * Save a file in the editor's clone, without committing it
+         * @description Saves into the branch checked out in the clone. baseBlob is the blob
+         *     the edit started from; when the file has changed since (another tab
+         *     saved it), nothing is written and the answer is 409 FILE_CHANGED.
+         */
+        put: operations["saveFile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/file/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard uncommitted changes of a file in the editor's clone */
+        post: operations["restoreFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Branch checked out in the editor's clone and its uncommitted changes */
+        get: operations["getStatus"];
         put?: never;
         post?: never;
         delete?: never;
@@ -147,14 +187,31 @@ export interface components {
             branch: string;
             commit: string;
             path: string;
-            /** @description SHA of the git blob; later used for If-Match on save */
+            /** @description SHA of the git blob of this content; send it back as baseBlob on save */
             blob: string;
             /** @description File content as UTF-8 text */
             content: string;
         };
+        SaveFileRequest: {
+            /** @description New file content as UTF-8 text, at most 5 MiB */
+            content: string;
+            /** @description blob of the FileContent the edit started from */
+            baseBlob: string;
+        };
+        ChangedFile: {
+            path: string;
+            /** @enum {string} */
+            state: "modified" | "added" | "deleted";
+        };
+        Status: {
+            /** @description Branch checked out in the clone; only it can be edited */
+            branch: string;
+            /** @description Files with uncommitted changes */
+            files: components["schemas"]["ChangedFile"][];
+        };
         Error: {
             /** @enum {string} */
-            code: "INVALID_REQUEST" | "UNSUPPORTED_MEDIA_TYPE" | "INVALID_CREDENTIALS" | "UNAUTHENTICATED" | "INVALID_BRANCH" | "INVALID_PATH" | "BRANCH_NOT_FOUND" | "FILE_NOT_FOUND" | "UNSUPPORTED_FILE" | "INTERNAL";
+            code: "INVALID_REQUEST" | "UNSUPPORTED_MEDIA_TYPE" | "INVALID_CREDENTIALS" | "UNAUTHENTICATED" | "FORBIDDEN" | "INVALID_BRANCH" | "INVALID_PATH" | "BRANCH_NOT_FOUND" | "FILE_NOT_FOUND" | "UNSUPPORTED_FILE" | "FILE_CHANGED" | "INTERNAL";
             message: string;
         };
     };
@@ -172,6 +229,8 @@ export interface components {
     parameters: {
         /** @description Branch name, for example main or feature/payments-limits */
         BranchQuery: string;
+        /** @description File path relative to the repository root, for example specs/payments/limits.md */
+        PathQuery: string;
     };
     requestBodies: never;
     headers: {
@@ -310,7 +369,7 @@ export interface operations {
                 /** @description Branch name, for example main or feature/payments-limits */
                 branch: components["parameters"]["BranchQuery"];
                 /** @description File path relative to the repository root, for example specs/payments/limits.md */
-                path: string;
+                path: components["parameters"]["PathQuery"];
             };
             header?: never;
             path?: never;
@@ -330,6 +389,92 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    saveFile: {
+        parameters: {
+            query: {
+                /** @description File path relative to the repository root, for example specs/payments/limits.md */
+                path: components["parameters"]["PathQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveFileRequest"];
+            };
+        };
+        responses: {
+            /** @description The saved file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileContent"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            415: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    restoreFile: {
+        parameters: {
+            query: {
+                /** @description File path relative to the repository root, for example specs/payments/limits.md */
+                path: components["parameters"]["PathQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file as it is in the last commit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileContent"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            415: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Status of the clone */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

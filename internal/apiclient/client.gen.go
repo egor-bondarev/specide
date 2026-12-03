@@ -14,10 +14,33 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for ChangedFileState.
+const (
+	Added    ChangedFileState = "added"
+	Deleted  ChangedFileState = "deleted"
+	Modified ChangedFileState = "modified"
+)
+
+// Valid indicates whether the value is a known member of the ChangedFileState enum.
+func (e ChangedFileState) Valid() bool {
+	switch e {
+	case Added:
+		return true
+	case Deleted:
+		return true
+	case Modified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ErrorCode.
 const (
 	BRANCHNOTFOUND       ErrorCode = "BRANCH_NOT_FOUND"
+	FILECHANGED          ErrorCode = "FILE_CHANGED"
 	FILENOTFOUND         ErrorCode = "FILE_NOT_FOUND"
+	FORBIDDEN            ErrorCode = "FORBIDDEN"
 	INTERNAL             ErrorCode = "INTERNAL"
 	INVALIDBRANCH        ErrorCode = "INVALID_BRANCH"
 	INVALIDCREDENTIALS   ErrorCode = "INVALID_CREDENTIALS"
@@ -33,7 +56,11 @@ func (e ErrorCode) Valid() bool {
 	switch e {
 	case BRANCHNOTFOUND:
 		return true
+	case FILECHANGED:
+		return true
 	case FILENOTFOUND:
+		return true
+	case FORBIDDEN:
 		return true
 	case INTERNAL:
 		return true
@@ -89,6 +116,15 @@ type BranchList struct {
 	DefaultBranch string `json:"defaultBranch"`
 }
 
+// ChangedFile defines model for ChangedFile.
+type ChangedFile struct {
+	Path  string           `json:"path"`
+	State ChangedFileState `json:"state"`
+}
+
+// ChangedFileState defines model for ChangedFile.State.
+type ChangedFileState string
+
 // Error defines model for Error.
 type Error struct {
 	Code    ErrorCode `json:"code"`
@@ -100,7 +136,7 @@ type ErrorCode string
 
 // FileContent defines model for FileContent.
 type FileContent struct {
-	// Blob SHA of the git blob; later used for If-Match on save
+	// Blob SHA of the git blob of this content; send it back as baseBlob on save
 	Blob   string `json:"blob"`
 	Branch string `json:"branch"`
 	Commit string `json:"commit"`
@@ -128,6 +164,24 @@ type LoginRequest struct {
 	Password string `json:"password"`
 }
 
+// SaveFileRequest defines model for SaveFileRequest.
+type SaveFileRequest struct {
+	// BaseBlob blob of the FileContent the edit started from
+	BaseBlob string `json:"baseBlob"`
+
+	// Content New file content as UTF-8 text, at most 5 MiB
+	Content string `json:"content"`
+}
+
+// Status defines model for Status.
+type Status struct {
+	// Branch Branch checked out in the clone; only it can be edited
+	Branch string `json:"branch"`
+
+	// Files Files with uncommitted changes
+	Files []ChangedFile `json:"files"`
+}
+
 // User defines model for User.
 type User struct {
 	Email string `json:"email"`
@@ -144,13 +198,28 @@ type UserRole string
 // BranchQuery defines model for BranchQuery.
 type BranchQuery = string
 
+// PathQuery defines model for PathQuery.
+type PathQuery = string
+
 // GetFileParams defines parameters for GetFile.
 type GetFileParams struct {
 	// Branch Branch name, for example main or feature/payments-limits
 	Branch BranchQuery `form:"branch" json:"branch"`
 
 	// Path File path relative to the repository root, for example specs/payments/limits.md
-	Path string `form:"path" json:"path"`
+	Path PathQuery `form:"path" json:"path"`
+}
+
+// SaveFileParams defines parameters for SaveFile.
+type SaveFileParams struct {
+	// Path File path relative to the repository root, for example specs/payments/limits.md
+	Path PathQuery `form:"path" json:"path"`
+}
+
+// RestoreFileParams defines parameters for RestoreFile.
+type RestoreFileParams struct {
+	// Path File path relative to the repository root, for example specs/payments/limits.md
+	Path PathQuery `form:"path" json:"path"`
 }
 
 // ListFilesParams defines parameters for ListFiles.
@@ -158,6 +227,9 @@ type ListFilesParams struct {
 	// Branch Branch name, for example main or feature/payments-limits
 	Branch BranchQuery `form:"branch" json:"branch"`
 }
+
+// SaveFileJSONRequestBody defines body for SaveFile for application/json ContentType.
+type SaveFileJSONRequestBody = SaveFileRequest
 
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest
@@ -246,6 +318,33 @@ type ClientInterface interface {
 	// Corresponds with GET /api/file (the `GetFile` operationId).
 	GetFile(ctx context.Context, params *GetFileParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// SaveFileWithBody Save a file in the editor's clone, without committing it
+	//
+	// Saves into the branch checked out in the clone. baseBlob is the blob
+	// the edit started from; when the file has changed since (another tab
+	// saved it), nothing is written and the answer is 409 FILE_CHANGED.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/file (the `SaveFile` operationId).
+	SaveFileWithBody(ctx context.Context, params *SaveFileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SaveFile Save a file in the editor's clone, without committing it
+	//
+	// Saves into the branch checked out in the clone. baseBlob is the blob
+	// the edit started from; when the file has changed since (another tab
+	// saved it), nothing is written and the answer is 409 FILE_CHANGED.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/file (the `SaveFile` operationId).
+	SaveFile(ctx context.Context, params *SaveFileParams, body SaveFileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RestoreFile Discard uncommitted changes of a file in the editor's clone
+	//
+	// Corresponds with POST /api/file/restore (the `RestoreFile` operationId).
+	RestoreFile(ctx context.Context, params *RestoreFileParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListFiles List markdown files of a branch
 	//
 	// Corresponds with GET /api/files (the `ListFiles` operationId).
@@ -274,6 +373,11 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/me (the `GetMe` operationId).
 	GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetStatus Branch checked out in the editor's clone and its uncommitted changes
+	//
+	// Corresponds with GET /api/status (the `GetStatus` operationId).
+	GetStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // ListBranches List branches of the remote repository
@@ -296,6 +400,63 @@ func (c *Client) ListBranches(ctx context.Context, reqEditors ...RequestEditorFn
 // Corresponds with GET /api/file (the `GetFile` operationId).
 func (c *Client) GetFile(ctx context.Context, params *GetFileParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetFileRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SaveFileWithBody Save a file in the editor's clone, without committing it
+//
+// Saves into the branch checked out in the clone. baseBlob is the blob
+// the edit started from; when the file has changed since (another tab
+// saved it), nothing is written and the answer is 409 FILE_CHANGED.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/file (the `SaveFile` operationId).
+func (c *Client) SaveFileWithBody(ctx context.Context, params *SaveFileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSaveFileRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SaveFile Save a file in the editor's clone, without committing it
+//
+// Saves into the branch checked out in the clone. baseBlob is the blob
+// the edit started from; when the file has changed since (another tab
+// saved it), nothing is written and the answer is 409 FILE_CHANGED.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/file (the `SaveFile` operationId).
+func (c *Client) SaveFile(ctx context.Context, params *SaveFileParams, body SaveFileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSaveFileRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RestoreFile Discard uncommitted changes of a file in the editor's clone
+//
+// Corresponds with POST /api/file/restore (the `RestoreFile` operationId).
+func (c *Client) RestoreFile(ctx context.Context, params *RestoreFileParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRestoreFileRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -385,6 +546,21 @@ func (c *Client) GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*htt
 	return c.Client.Do(req)
 }
 
+// GetStatus Branch checked out in the editor's clone and its uncommitted changes
+//
+// Corresponds with GET /api/status (the `GetStatus` operationId).
+func (c *Client) GetStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetStatusRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // NewListBranchesRequest constructs an http.Request for the ListBranches method
 func NewListBranchesRequest(server string) (*http.Request, error) {
 	var err error
@@ -463,6 +639,119 @@ func NewGetFileRequest(server string, params *GetFileParams) (*http.Request, err
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSaveFileRequest calls the generic SaveFile builder with application/json body
+func NewSaveFileRequest(server string, params *SaveFileParams, body SaveFileJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSaveFileRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewSaveFileRequestWithBody constructs an http.Request for the SaveFile method, with any body, and a specified content type
+func NewSaveFileRequestWithBody(server string, params *SaveFileParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/file"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "path", params.Path, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewRestoreFileRequest constructs an http.Request for the RestoreFile method
+func NewRestoreFileRequest(server string, params *RestoreFileParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/file/restore"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "path", params.Path, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +903,33 @@ func NewGetMeRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewGetStatusRequest constructs an http.Request for the GetStatus method
+func NewGetStatusRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/status"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 func (c *Client) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
 	for _, r := range c.RequestEditors {
 		if err := r(ctx, req); err != nil {
@@ -672,6 +988,35 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/file (the `GetFile` operationId).
 	GetFileWithResponse(ctx context.Context, params *GetFileParams, reqEditors ...RequestEditorFn) (*GetFileResponse, error)
 
+	// SaveFileWithBodyWithResponse Save a file in the editor's clone, without committing it
+	//
+	// Saves into the branch checked out in the clone. baseBlob is the blob
+	// the edit started from; when the file has changed since (another tab
+	// saved it), nothing is written and the answer is 409 FILE_CHANGED.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/file (the `SaveFile` operationId).
+	SaveFileWithBodyWithResponse(ctx context.Context, params *SaveFileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SaveFileResponse, error)
+
+	// SaveFileWithResponse Save a file in the editor's clone, without committing it
+	//
+	// Saves into the branch checked out in the clone. baseBlob is the blob
+	// the edit started from; when the file has changed since (another tab
+	// saved it), nothing is written and the answer is 409 FILE_CHANGED.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/file (the `SaveFile` operationId).
+	SaveFileWithResponse(ctx context.Context, params *SaveFileParams, body SaveFileJSONRequestBody, reqEditors ...RequestEditorFn) (*SaveFileResponse, error)
+
+	// RestoreFileWithResponse Discard uncommitted changes of a file in the editor's clone
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/file/restore (the `RestoreFile` operationId).
+	RestoreFileWithResponse(ctx context.Context, params *RestoreFileParams, reqEditors ...RequestEditorFn) (*RestoreFileResponse, error)
+
 	// ListFilesWithResponse List markdown files of a branch
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -706,6 +1051,13 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/me (the `GetMe` operationId).
 	GetMeWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetMeResponse, error)
+
+	// GetStatusWithResponse Branch checked out in the editor's clone and its uncommitted changes
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/status (the `GetStatus` operationId).
+	GetStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetStatusResponse, error)
 }
 
 type ListBranchesResponse struct {
@@ -826,6 +1178,179 @@ func (r GetFileResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetFileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SaveFileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *FileContent
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SaveFileResponse) GetJSON200() *FileContent {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SaveFileResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r SaveFileResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r SaveFileResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SaveFileResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r SaveFileResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r SaveFileResponse) GetJSON415() *Error {
+	return r.JSON415
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r SaveFileResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r SaveFileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SaveFileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SaveFileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SaveFileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RestoreFileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *FileContent
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RestoreFileResponse) GetJSON200() *FileContent {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r RestoreFileResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RestoreFileResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r RestoreFileResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RestoreFileResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r RestoreFileResponse) GetJSON415() *Error {
+	return r.JSON415
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r RestoreFileResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r RestoreFileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RestoreFileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RestoreFileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RestoreFileResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -1094,6 +1619,68 @@ func (r GetMeResponse) ContentType() string {
 	return ""
 }
 
+type GetStatusResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Status
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetStatusResponse) GetJSON200() *Status {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r GetStatusResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r GetStatusResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r GetStatusResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r GetStatusResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetStatusResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetStatusResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetStatusResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListBranchesWithResponse List branches of the remote repository
 //
 // Returns a wrapper object for the known response body format(s).
@@ -1118,6 +1705,53 @@ func (c *ClientWithResponses) GetFileWithResponse(ctx context.Context, params *G
 		return nil, err
 	}
 	return ParseGetFileResponse(rsp)
+}
+
+// SaveFileWithBodyWithResponse Save a file in the editor's clone, without committing it
+//
+// Saves into the branch checked out in the clone. baseBlob is the blob
+// the edit started from; when the file has changed since (another tab
+// saved it), nothing is written and the answer is 409 FILE_CHANGED.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/file (the `SaveFile` operationId).
+func (c *ClientWithResponses) SaveFileWithBodyWithResponse(ctx context.Context, params *SaveFileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SaveFileResponse, error) {
+	rsp, err := c.SaveFileWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSaveFileResponse(rsp)
+}
+
+// SaveFileWithResponse Save a file in the editor's clone, without committing it
+//
+// Saves into the branch checked out in the clone. baseBlob is the blob
+// the edit started from; when the file has changed since (another tab
+// saved it), nothing is written and the answer is 409 FILE_CHANGED.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/file (the `SaveFile` operationId).
+func (c *ClientWithResponses) SaveFileWithResponse(ctx context.Context, params *SaveFileParams, body SaveFileJSONRequestBody, reqEditors ...RequestEditorFn) (*SaveFileResponse, error) {
+	rsp, err := c.SaveFile(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSaveFileResponse(rsp)
+}
+
+// RestoreFileWithResponse Discard uncommitted changes of a file in the editor's clone
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/file/restore (the `RestoreFile` operationId).
+func (c *ClientWithResponses) RestoreFileWithResponse(ctx context.Context, params *RestoreFileParams, reqEditors ...RequestEditorFn) (*RestoreFileResponse, error) {
+	rsp, err := c.RestoreFile(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRestoreFileResponse(rsp)
 }
 
 // ListFilesWithResponse List markdown files of a branch
@@ -1183,6 +1817,19 @@ func (c *ClientWithResponses) GetMeWithResponse(ctx context.Context, reqEditors 
 		return nil, err
 	}
 	return ParseGetMeResponse(rsp)
+}
+
+// GetStatusWithResponse Branch checked out in the editor's clone and its uncommitted changes
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/status (the `GetStatus` operationId).
+func (c *ClientWithResponses) GetStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetStatusResponse, error) {
+	rsp, err := c.GetStatus(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetStatusResponse(rsp)
 }
 
 // ParseListBranchesResponse parses an HTTP response from a ListBranchesWithResponse call
@@ -1266,6 +1913,149 @@ func ParseGetFileResponse(rsp *http.Response) (*GetFileResponse, error) {
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSaveFileResponse parses an HTTP response from a SaveFileWithResponse call
+func ParseSaveFileResponse(rsp *http.Response) (*SaveFileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SaveFileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FileContent
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRestoreFileResponse parses an HTTP response from a RestoreFileWithResponse call
+func ParseRestoreFileResponse(rsp *http.Response) (*RestoreFileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RestoreFileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FileContent
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Error
@@ -1483,6 +2273,53 @@ func ParseGetMeResponse(rsp *http.Response) (*GetMeResponse, error) {
 			return nil, err
 		}
 		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetStatusResponse parses an HTTP response from a GetStatusWithResponse call
+func ParseGetStatusResponse(rsp *http.Response) (*GetStatusResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetStatusResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Status
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Error

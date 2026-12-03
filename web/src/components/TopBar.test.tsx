@@ -16,7 +16,9 @@ const branches: BranchList = {
 const anna: User = { login: "anna", name: "Анна", email: "anna@example.com", role: "editor" };
 
 function show(onLogout = vi.fn().mockResolvedValue(undefined), onBranch = vi.fn()) {
-  render(<TopBar branches={branches} branch="main" onBranch={onBranch} user={anna} onLogout={onLogout} />);
+  render(
+    <TopBar branches={branches} branch="main" onBranch={onBranch} readOnlyReason={null} user={anna} onLogout={onLogout} />,
+  );
   return { trigger: screen.getByRole("button", { name: /main/ }), onBranch };
 }
 

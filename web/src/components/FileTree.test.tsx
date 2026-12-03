@@ -22,3 +22,12 @@ test("folders report expanded state and the open file is marked current", () => 
   expect(folder.getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByRole("button", { name: "a.md" })).toBeNull();
 });
+
+test("a file with uncommitted changes is marked, also for screen readers", () => {
+  render(
+    <FileTree nodes={buildTree(["a.md", "b.md"])} activePath={null} modified={new Set(["a.md"])} onOpen={vi.fn()} />,
+  );
+
+  expect(screen.getByRole("button", { name: /^a\.md\s*, изменён$/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "b.md" })).toBeTruthy();
+});

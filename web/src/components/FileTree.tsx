@@ -5,11 +5,13 @@ import { Icon } from "./Icon";
 type Props = {
   nodes: TreeNode[];
   activePath: string | null;
+  /** Paths with uncommitted changes. */
+  modified?: Set<string>;
   onOpen: (path: string) => void;
 };
 
 /** FileTree shows folders open by default; a click on a folder collapses it. */
-export function FileTree({ nodes, activePath, onOpen }: Props) {
+export function FileTree({ nodes, activePath, modified, onOpen }: Props) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const toggle = (path: string) =>
     setClosed((prev) => {
@@ -49,6 +51,12 @@ export function FileTree({ nodes, activePath, onOpen }: Props) {
           >
             <Icon name="file" size={16} />
             <span className="row-name">{node.name}</span>
+            {modified?.has(node.path) && (
+              <>
+                <span className="changed" aria-hidden="true" />
+                <span className="sr-only">, изменён</span>
+              </>
+            )}
           </button>
         </li>
       );

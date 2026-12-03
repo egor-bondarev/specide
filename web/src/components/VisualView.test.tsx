@@ -30,6 +30,24 @@ describe("VisualView", () => {
     expect(doc.querySelector(".ProseMirror")?.getAttribute("contenteditable")).toBe("false");
   });
 
+  test("readRef reads the editor's markdown without waiting for onChange", async () => {
+    const readRef: { current: (() => string) | null } = { current: null };
+    const view = render(<VisualView markdown={"Текст\n"} path="a.md" onLink={vi.fn()} onChange={vi.fn()} readRef={readRef} />);
+    await waitFor(() => expect(view.container.querySelector<HTMLElement>(".doc")!.dataset.ready).toBe("true"));
+
+    expect(readRef.current?.().trim()).toBe("Текст");
+    view.unmount();
+    expect(readRef.current).toBeNull();
+  });
+
+  test("is editable when it reports changes", async () => {
+    const view = render(<VisualView markdown={"Текст\n"} path="a.md" onLink={vi.fn()} onChange={vi.fn()} />);
+    const doc = view.container.querySelector<HTMLElement>(".doc")!;
+    await waitFor(() => expect(doc.dataset.ready).toBe("true"));
+
+    expect(doc.querySelector(".ProseMirror")?.getAttribute("contenteditable")).toBe("true");
+  });
+
   test("raw HTML from the repository is shown, never executed", async () => {
     const win = window as unknown as { pwned?: boolean };
     const { doc } = await show(

@@ -1,11 +1,11 @@
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, errorText, type User } from "./api/client";
+import { api, errorText, type FileContent, type User } from "./api/client";
 import { buildTree } from "./tree";
-import { useSelection } from "./url-state";
+import { useSelection, type Selection } from "./url-state";
 import { TopBar } from "./components/TopBar";
 import { FileTree } from "./components/FileTree";
-import { FileView } from "./components/FileView";
+import { FileView, type Edit } from "./components/FileView";
 import { Icon } from "./components/Icon";
 import { Login } from "./components/Login";
 
@@ -34,7 +34,20 @@ export function App() {
 }
 
 function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<void> }) {
-  const [selection, select] = useSelection();
+  const queryClient = useQueryClient();
+  const [selection, rawSelect] = useSelection();
+  const dirty = useRef(false);
+  const onDirty = useCallback((d: boolean) => {
+    dirty.current = d;
+  }, []);
+  // Leaving a file with unsaved edits loses them, so ask first.
+  const select = useCallback(
+    (next: Selection, how?: "replace") => {
+      if (dirty.current && !window.confirm("В файле есть несохранённые правки. Уйти без сохранения?")) return;
+      rawSelect(next, how);
+    },
+    [rawSelect],
+  );
 
   const branches = useQuery({ queryKey: ["branches"], queryFn: api.listBranches });
   const branch = selection.branch ?? branches.data?.defaultBranch ?? null;
@@ -59,12 +72,42 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
     enabled: branch !== null && selection.path !== null,
   });
 
+  const isEditor = user.role === "editor";
+  const status = useQuery({ queryKey: ["status"], queryFn: api.status, enabled: isEditor });
+  // Only the branch checked out in the editor's clone can be edited.
+  const editable = isEditor && status.data !== undefined && status.data.branch === branch;
+  const modified = useMemo(
+    () => new Set(editable ? status.data!.files.map((f) => f.path) : []),
+    [editable, status.data],
+  );
+  const readOnlyReason = !isEditor
+    ? "Править файлы может только редактор"
+    : status.data && !editable
+      ? `Править можно только ветку ${status.data.branch}`
+      : null;
+
+  const path = selection.path;
+  const edit: Edit | null =
+    editable && path
+      ? {
+          modified: modified.has(path),
+          save: async (content, baseBlob) => after(await api.saveFile(path, content, baseBlob)),
+          restore: async () => after(await api.restoreFile(path)),
+        }
+      : null;
+  function after(saved: FileContent) {
+    queryClient.setQueryData(["file", branch, saved.path], saved);
+    void queryClient.invalidateQueries({ queryKey: ["status"] });
+    return saved;
+  }
+
   return (
     <div className="app">
       <TopBar
         branches={branches.data}
         branch={branch}
         onBranch={(name) => select({ branch: name, path: selection.path })}
+        readOnlyReason={readOnlyReason}
         user={user}
         onLogout={onLogout}
       />
@@ -87,6 +130,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
               key={branch}
               nodes={tree}
               activePath={selection.path}
+              modified={modified}
               onOpen={(path) => select({ branch, path })}
             />
           </div>
@@ -101,6 +145,8 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
               if (target.kind === "spec") select({ branch, path: target.path });
               else if (target.kind === "external") window.open(target.href, "_blank", "noopener,noreferrer");
             }}
+            edit={edit}
+            onDirty={onDirty}
           />
         </main>
       </div>

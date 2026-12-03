@@ -15,10 +15,33 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for ChangedFileState.
+const (
+	Added    ChangedFileState = "added"
+	Deleted  ChangedFileState = "deleted"
+	Modified ChangedFileState = "modified"
+)
+
+// Valid indicates whether the value is a known member of the ChangedFileState enum.
+func (e ChangedFileState) Valid() bool {
+	switch e {
+	case Added:
+		return true
+	case Deleted:
+		return true
+	case Modified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ErrorCode.
 const (
 	BRANCHNOTFOUND       ErrorCode = "BRANCH_NOT_FOUND"
+	FILECHANGED          ErrorCode = "FILE_CHANGED"
 	FILENOTFOUND         ErrorCode = "FILE_NOT_FOUND"
+	FORBIDDEN            ErrorCode = "FORBIDDEN"
 	INTERNAL             ErrorCode = "INTERNAL"
 	INVALIDBRANCH        ErrorCode = "INVALID_BRANCH"
 	INVALIDCREDENTIALS   ErrorCode = "INVALID_CREDENTIALS"
@@ -34,7 +57,11 @@ func (e ErrorCode) Valid() bool {
 	switch e {
 	case BRANCHNOTFOUND:
 		return true
+	case FILECHANGED:
+		return true
 	case FILENOTFOUND:
+		return true
+	case FORBIDDEN:
 		return true
 	case INTERNAL:
 		return true
@@ -90,6 +117,15 @@ type BranchList struct {
 	DefaultBranch string `json:"defaultBranch"`
 }
 
+// ChangedFile defines model for ChangedFile.
+type ChangedFile struct {
+	Path  string           `json:"path"`
+	State ChangedFileState `json:"state"`
+}
+
+// ChangedFileState defines model for ChangedFile.State.
+type ChangedFileState string
+
 // Error defines model for Error.
 type Error struct {
 	Code    ErrorCode `json:"code"`
@@ -101,7 +137,7 @@ type ErrorCode string
 
 // FileContent defines model for FileContent.
 type FileContent struct {
-	// Blob SHA of the git blob; later used for If-Match on save
+	// Blob SHA of the git blob of this content; send it back as baseBlob on save
 	Blob   string `json:"blob"`
 	Branch string `json:"branch"`
 	Commit string `json:"commit"`
@@ -129,6 +165,24 @@ type LoginRequest struct {
 	Password string `json:"password"`
 }
 
+// SaveFileRequest defines model for SaveFileRequest.
+type SaveFileRequest struct {
+	// BaseBlob blob of the FileContent the edit started from
+	BaseBlob string `json:"baseBlob"`
+
+	// Content New file content as UTF-8 text, at most 5 MiB
+	Content string `json:"content"`
+}
+
+// Status defines model for Status.
+type Status struct {
+	// Branch Branch checked out in the clone; only it can be edited
+	Branch string `json:"branch"`
+
+	// Files Files with uncommitted changes
+	Files []ChangedFile `json:"files"`
+}
+
 // User defines model for User.
 type User struct {
 	Email string `json:"email"`
@@ -145,13 +199,28 @@ type UserRole string
 // BranchQuery defines model for BranchQuery.
 type BranchQuery = string
 
+// PathQuery defines model for PathQuery.
+type PathQuery = string
+
 // GetFileParams defines parameters for GetFile.
 type GetFileParams struct {
 	// Branch Branch name, for example main or feature/payments-limits
 	Branch BranchQuery `form:"branch" json:"branch"`
 
 	// Path File path relative to the repository root, for example specs/payments/limits.md
-	Path string `form:"path" json:"path"`
+	Path PathQuery `form:"path" json:"path"`
+}
+
+// SaveFileParams defines parameters for SaveFile.
+type SaveFileParams struct {
+	// Path File path relative to the repository root, for example specs/payments/limits.md
+	Path PathQuery `form:"path" json:"path"`
+}
+
+// RestoreFileParams defines parameters for RestoreFile.
+type RestoreFileParams struct {
+	// Path File path relative to the repository root, for example specs/payments/limits.md
+	Path PathQuery `form:"path" json:"path"`
 }
 
 // ListFilesParams defines parameters for ListFiles.
@@ -159,6 +228,9 @@ type ListFilesParams struct {
 	// Branch Branch name, for example main or feature/payments-limits
 	Branch BranchQuery `form:"branch" json:"branch"`
 }
+
+// SaveFileJSONRequestBody defines body for SaveFile for application/json ContentType.
+type SaveFileJSONRequestBody = SaveFileRequest
 
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest
@@ -171,6 +243,12 @@ type ServerInterface interface {
 	// GetFile Read a markdown file from a branch
 	// (GET /api/file)
 	GetFile(w http.ResponseWriter, r *http.Request, params GetFileParams)
+	// SaveFile Save a file in the editor's clone, without committing it
+	// (PUT /api/file)
+	SaveFile(w http.ResponseWriter, r *http.Request, params SaveFileParams)
+	// RestoreFile Discard uncommitted changes of a file in the editor's clone
+	// (POST /api/file/restore)
+	RestoreFile(w http.ResponseWriter, r *http.Request, params RestoreFileParams)
 	// ListFiles List markdown files of a branch
 	// (GET /api/files)
 	ListFiles(w http.ResponseWriter, r *http.Request, params ListFilesParams)
@@ -183,6 +261,9 @@ type ServerInterface interface {
 	// GetMe The signed-in user and their role
 	// (GET /api/me)
 	GetMe(w http.ResponseWriter, r *http.Request)
+	// GetStatus Branch checked out in the editor's clone and its uncommitted changes
+	// (GET /api/status)
+	GetStatus(w http.ResponseWriter, r *http.Request)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -245,6 +326,72 @@ func (siw *ServerInterfaceWrapper) GetFile(w http.ResponseWriter, r *http.Reques
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetFile(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SaveFile operation middleware
+func (siw *ServerInterfaceWrapper) SaveFile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SaveFileParams
+
+	// ------------- Required query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SaveFile(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RestoreFile operation middleware
+func (siw *ServerInterfaceWrapper) RestoreFile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RestoreFileParams
+
+	// ------------- Required query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RestoreFile(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -320,6 +467,20 @@ func (siw *ServerInterfaceWrapper) GetMe(w http.ResponseWriter, r *http.Request)
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMe(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetStatus operation middleware
+func (siw *ServerInterfaceWrapper) GetStatus(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetStatus(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -455,6 +616,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/branches", wrapper.ListBranches)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/files", wrapper.ListFiles)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/file", wrapper.GetFile)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/file", wrapper.SaveFile)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/file/restore", wrapper.RestoreFile)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/status", wrapper.GetStatus)
 
 	return m
 }
@@ -577,6 +741,233 @@ func (response GetFile404JSONResponse) VisitGetFileResponse(w http.ResponseWrite
 type GetFile500JSONResponse Error
 
 func (response GetFile500JSONResponse) VisitGetFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SaveFileRequestObject struct {
+	Params SaveFileParams
+	Body   *SaveFileJSONRequestBody
+}
+
+type SaveFileResponseObject interface {
+	VisitSaveFileResponse(w http.ResponseWriter) error
+}
+
+type SaveFile200JSONResponse FileContent
+
+func (response SaveFile200JSONResponse) VisitSaveFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SaveFile400JSONResponse struct{ ErrorJSONResponse }
+
+func (response SaveFile400JSONResponse) VisitSaveFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SaveFile401JSONResponse Error
+
+func (response SaveFile401JSONResponse) VisitSaveFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SaveFile403JSONResponse Error
+
+func (response SaveFile403JSONResponse) VisitSaveFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SaveFile404JSONResponse Error
+
+func (response SaveFile404JSONResponse) VisitSaveFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SaveFile409JSONResponse Error
+
+func (response SaveFile409JSONResponse) VisitSaveFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SaveFile415JSONResponse Error
+
+func (response SaveFile415JSONResponse) VisitSaveFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SaveFile500JSONResponse Error
+
+func (response SaveFile500JSONResponse) VisitSaveFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreFileRequestObject struct {
+	Params RestoreFileParams
+}
+
+type RestoreFileResponseObject interface {
+	VisitRestoreFileResponse(w http.ResponseWriter) error
+}
+
+type RestoreFile200JSONResponse FileContent
+
+func (response RestoreFile200JSONResponse) VisitRestoreFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreFile400JSONResponse struct{ ErrorJSONResponse }
+
+func (response RestoreFile400JSONResponse) VisitRestoreFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreFile401JSONResponse Error
+
+func (response RestoreFile401JSONResponse) VisitRestoreFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreFile403JSONResponse Error
+
+func (response RestoreFile403JSONResponse) VisitRestoreFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreFile404JSONResponse Error
+
+func (response RestoreFile404JSONResponse) VisitRestoreFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreFile415JSONResponse Error
+
+func (response RestoreFile415JSONResponse) VisitRestoreFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestoreFile500JSONResponse Error
+
+func (response RestoreFile500JSONResponse) VisitRestoreFileResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -880,6 +1271,69 @@ func (response GetMe500JSONResponse) VisitGetMeResponse(w http.ResponseWriter) e
 	return err
 }
 
+type GetStatusRequestObject struct {
+}
+
+type GetStatusResponseObject interface {
+	VisitGetStatusResponse(w http.ResponseWriter) error
+}
+
+type GetStatus200JSONResponse Status
+
+func (response GetStatus200JSONResponse) VisitGetStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStatus401JSONResponse struct{ ErrorJSONResponse }
+
+func (response GetStatus401JSONResponse) VisitGetStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStatus403JSONResponse Error
+
+func (response GetStatus403JSONResponse) VisitGetStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStatus500JSONResponse Error
+
+func (response GetStatus500JSONResponse) VisitGetStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ListBranches List branches of the remote repository
@@ -888,6 +1342,12 @@ type StrictServerInterface interface {
 	// GetFile Read a markdown file from a branch
 	// (GET /api/file)
 	GetFile(ctx context.Context, request GetFileRequestObject) (GetFileResponseObject, error)
+	// SaveFile Save a file in the editor's clone, without committing it
+	// (PUT /api/file)
+	SaveFile(ctx context.Context, request SaveFileRequestObject) (SaveFileResponseObject, error)
+	// RestoreFile Discard uncommitted changes of a file in the editor's clone
+	// (POST /api/file/restore)
+	RestoreFile(ctx context.Context, request RestoreFileRequestObject) (RestoreFileResponseObject, error)
 	// ListFiles List markdown files of a branch
 	// (GET /api/files)
 	ListFiles(ctx context.Context, request ListFilesRequestObject) (ListFilesResponseObject, error)
@@ -900,6 +1360,9 @@ type StrictServerInterface interface {
 	// GetMe The signed-in user and their role
 	// (GET /api/me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
+	// GetStatus Branch checked out in the editor's clone and its uncommitted changes
+	// (GET /api/status)
+	GetStatus(ctx context.Context, request GetStatusRequestObject) (GetStatusResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -987,6 +1450,65 @@ func (sh *strictHandler) GetFile(w http.ResponseWriter, r *http.Request, params 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetFileResponseObject); ok {
 		if err := validResponse.VisitGetFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SaveFile operation middleware
+func (sh *strictHandler) SaveFile(w http.ResponseWriter, r *http.Request, params SaveFileParams) {
+	var request SaveFileRequestObject
+
+	request.Params = params
+
+	var body SaveFileJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SaveFile(ctx, request.(SaveFileRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SaveFile")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SaveFileResponseObject); ok {
+		if err := validResponse.VisitSaveFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RestoreFile operation middleware
+func (sh *strictHandler) RestoreFile(w http.ResponseWriter, r *http.Request, params RestoreFileParams) {
+	var request RestoreFileRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RestoreFile(ctx, request.(RestoreFileRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RestoreFile")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RestoreFileResponseObject); ok {
+		if err := validResponse.VisitRestoreFileResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -1092,6 +1614,30 @@ func (sh *strictHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMeResponseObject); ok {
 		if err := validResponse.VisitGetMeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetStatus operation middleware
+func (sh *strictHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
+	var request GetStatusRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetStatus(ctx, request.(GetStatusRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetStatus")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetStatusResponseObject); ok {
+		if err := validResponse.VisitGetStatusResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

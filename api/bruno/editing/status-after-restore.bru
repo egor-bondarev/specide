@@ -1,0 +1,21 @@
+meta {
+  name: Status no longer lists the restored file
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/api/status
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("file is not listed", () => {
+    expect(res.body.files.map((f) => f.path)).to.not.include(bru.getEnvVar("filePath"));
+  });
+}

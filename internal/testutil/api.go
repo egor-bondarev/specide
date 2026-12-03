@@ -49,8 +49,9 @@ func NewStore(t testing.TB) *store.Store {
 type API struct {
 	Remote *Remote
 	Mirror *gitservice.Mirror
+	Clones *gitservice.Clones
 	Store  *store.Store
-	// Client is signed in as a viewer: everything in 0.3 is readable by one.
+	// Client is signed in as a viewer.
 	Client *apiclient.ClientWithResponses
 	// HTTP is the plain HTTP client behind Client, for hand-made requests.
 	HTTP *http.Client
@@ -63,8 +64,9 @@ type API struct {
 func NewAPI(t testing.TB, remote *Remote) *API {
 	t.Helper()
 	a := &API{Remote: remote, Mirror: NewMirror(t, remote), Store: NewStore(t)}
+	a.Clones = gitservice.NewClones(a.Mirror, filepath.Join(t.TempDir(), "users"), remote.Dir)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(httpapi.NewHandler(a.Mirror, a.Store, log, false))
+	srv := httptest.NewServer(httpapi.NewHandler(a.Mirror, a.Clones, a.Store, log, false))
 	t.Cleanup(srv.Close)
 	a.URL = srv.URL
 	a.Client, a.HTTP = a.signIn(t, store.Viewer)

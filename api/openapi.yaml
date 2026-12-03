@@ -1,12 +1,15 @@
 openapi: 3.0.3
 info:
   title: Spec IDE API
-  version: 0.3.0
+  version: 0.4.1
   description: |
-    REST API of Spec IDE. Branches, files and file contents are served from
-    the server-side mirror of the remote repository, which is what a viewer
-    sees. Every operation except login needs a session cookie; without it the
-    answer is 401. Requests that change state must send
+    REST API of Spec IDE. A viewer reads branches, files and file contents
+    from the server-side mirror of the remote repository. An editor has a
+    working clone of their own: the branch checked out there is read from the
+    clone, with saved but uncommitted edits, and other branches from the
+    mirror. Every operation except login needs a session cookie; without it
+    the answer is 401. Operations that only an editor may call answer a
+    viewer with 403. Requests that change state must send
     Content-Type: application/json, otherwise the answer is 415.
 servers:
   - url: /
@@ -115,12 +118,7 @@ paths:
       summary: Read a markdown file from a branch
       parameters:
         - $ref: "#/components/parameters/BranchQuery"
-        - name: path
-          in: query
-          required: true
-          description: File path relative to the repository root, for example specs/payments/limits.md
-          schema:
-            type: string
+        - $ref: "#/components/parameters/PathQuery"
       responses:
         "200":
           description: File content
@@ -133,6 +131,84 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
         "401":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: saveFile
+      summary: Save a file in the editor's clone, without committing it
+      description: |
+        Saves into the branch checked out in the clone. baseBlob is the blob
+        the edit started from; when the file has changed since (another tab
+        saved it), nothing is written and the answer is 409 FILE_CHANGED.
+      parameters:
+        - $ref: "#/components/parameters/PathQuery"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveFileRequest"
+      responses:
+        "200":
+          description: The saved file
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileContent"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/file/restore:
+    post:
+      operationId: restoreFile
+      summary: Discard uncommitted changes of a file in the editor's clone
+      parameters:
+        - $ref: "#/components/parameters/PathQuery"
+      responses:
+        "200":
+          description: The file as it is in the last commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileContent"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/status:
+    get:
+      operationId: getStatus
+      summary: Branch checked out in the editor's clone and its uncommitted changes
+      responses:
+        "200":
+          description: Status of the clone
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
           $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
@@ -153,6 +229,13 @@ components:
       in: query
       required: true
       description: Branch name, for example main or feature/payments-limits
+      schema:
+        type: string
+    PathQuery:
+      name: path
+      in: query
+      required: true
+      description: File path relative to the repository root, for example specs/payments/limits.md
       schema:
         type: string
   responses:
@@ -236,10 +319,41 @@ components:
           type: string
         blob:
           type: string
-          description: SHA of the git blob; later used for If-Match on save
+          description: SHA of the git blob of this content; send it back as baseBlob on save
         content:
           type: string
           description: File content as UTF-8 text
+    SaveFileRequest:
+      type: object
+      required: [content, baseBlob]
+      properties:
+        content:
+          type: string
+          description: New file content as UTF-8 text, at most 5 MiB
+        baseBlob:
+          type: string
+          description: blob of the FileContent the edit started from
+    ChangedFile:
+      type: object
+      required: [path, state]
+      properties:
+        path:
+          type: string
+        state:
+          type: string
+          enum: [modified, added, deleted]
+    Status:
+      type: object
+      required: [branch, files]
+      properties:
+        branch:
+          type: string
+          description: Branch checked out in the clone; only it can be edited
+        files:
+          type: array
+          description: Files with uncommitted changes
+          items:
+            $ref: "#/components/schemas/ChangedFile"
     Error:
       type: object
       required: [code, message]
@@ -251,11 +365,13 @@ components:
             - UNSUPPORTED_MEDIA_TYPE
             - INVALID_CREDENTIALS
             - UNAUTHENTICATED
+            - FORBIDDEN
             - INVALID_BRANCH
             - INVALID_PATH
             - BRANCH_NOT_FOUND
             - FILE_NOT_FOUND
             - UNSUPPORTED_FILE
+            - FILE_CHANGED
             - INTERNAL
         message:
           type: string

@@ -1,0 +1,25 @@
+meta {
+  name: Read file to edit
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/file?branch={{branch}}&path={{filePath}}
+  body: none
+  auth: none
+}
+
+params:query {
+  branch: {{branch}}
+  path: {{filePath}}
+}
+
+assert {
+  res.status: eq 200
+}
+
+script:post-response {
+  bru.setVar("blob", res.body.blob);
+  bru.setVar("content", res.body.content);
+}

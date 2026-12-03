@@ -13,6 +13,7 @@ import (
 
 	"github.com/egor-bondarev/specide/internal/gitservice"
 	"github.com/egor-bondarev/specide/internal/pathguard"
+	"github.com/egor-bondarev/specide/internal/store"
 )
 
 // Repository is the read-only view of the remote repository the API serves.
@@ -23,10 +24,21 @@ type Repository interface {
 	ReadFile(ctx context.Context, branch, path string) (gitservice.File, error)
 }
 
+// Workspaces are the working clones of editors, addressed by user id.
+// *gitservice.Clones implements it. Reads of a branch that is not checked out
+// in the clone return gitservice.ErrNotCheckedOut.
+type Workspaces interface {
+	ListFiles(ctx context.Context, user int64, branch string) (gitservice.Tree, error)
+	ReadFile(ctx context.Context, user int64, branch, path string) (gitservice.File, error)
+	WriteFile(ctx context.Context, user int64, path, content, baseBlob string) (gitservice.File, error)
+	Restore(ctx context.Context, user int64, path string) (gitservice.File, error)
+	Status(ctx context.Context, user int64) (gitservice.Status, error)
+}
+
 // NewHandler returns the HTTP handler for all /api routes. secureCookie
 // marks the session cookie Secure; turn it on behind HTTPS.
-func NewHandler(repo Repository, users Users, log *slog.Logger, secureCookie bool) http.Handler {
-	s := &server{repo: repo, users: users, log: log, secureCookie: secureCookie}
+func NewHandler(repo Repository, clones Workspaces, users Users, log *slog.Logger, secureCookie bool) http.Handler {
+	s := &server{repo: repo, clones: clones, users: users, log: log, secureCookie: secureCookie}
 	strict := NewStrictHandlerWithOptions(s, nil, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  s.requestError,
 		ResponseErrorHandlerFunc: s.responseError,
@@ -39,6 +51,7 @@ func NewHandler(repo Repository, users Users, log *slog.Logger, secureCookie boo
 
 type server struct {
 	repo         Repository
+	clones       Workspaces
 	users        Users
 	log          *slog.Logger
 	secureCookie bool
@@ -60,7 +73,7 @@ func (s *server) ListBranches(ctx context.Context, _ ListBranchesRequestObject) 
 }
 
 func (s *server) ListFiles(ctx context.Context, req ListFilesRequestObject) (ListFilesResponseObject, error) {
-	tree, err := s.repo.ListFiles(ctx, req.Params.Branch)
+	tree, err := s.listFiles(ctx, req.Params.Branch)
 	if err != nil {
 		status, body := s.mapError(ctx, err)
 		switch status {
@@ -80,7 +93,7 @@ func (s *server) ListFiles(ctx context.Context, req ListFilesRequestObject) (Lis
 }
 
 func (s *server) GetFile(ctx context.Context, req GetFileRequestObject) (GetFileResponseObject, error) {
-	f, err := s.repo.ReadFile(ctx, req.Params.Branch, req.Params.Path)
+	f, err := s.readFile(ctx, req.Params.Branch, req.Params.Path)
 	if err != nil {
 		status, body := s.mapError(ctx, err)
 		switch status {
@@ -92,16 +105,98 @@ func (s *server) GetFile(ctx context.Context, req GetFileRequestObject) (GetFile
 			return GetFile500JSONResponse(body), nil
 		}
 	}
-	return GetFile200JSONResponse{
-		Branch:  f.Branch,
-		Commit:  f.Commit,
-		Path:    f.Path,
-		Blob:    f.Blob,
-		Content: f.Content,
-	}, nil
+	return GetFile200JSONResponse(fileContent(f)), nil
 }
 
-var internalError = Error{Code: INTERNAL, Message: "internal error"}
+// listFiles and readFile serve an editor's checked-out branch from their
+// clone, so they see their saved edits, and everything else from the mirror.
+func (s *server) listFiles(ctx context.Context, branch string) (gitservice.Tree, error) {
+	if u := currentSession(ctx).user; u.Role == store.Editor {
+		tree, err := s.clones.ListFiles(ctx, u.ID, branch)
+		if !errors.Is(err, gitservice.ErrNotCheckedOut) {
+			return tree, err
+		}
+	}
+	return s.repo.ListFiles(ctx, branch)
+}
+
+func (s *server) readFile(ctx context.Context, branch, path string) (gitservice.File, error) {
+	if u := currentSession(ctx).user; u.Role == store.Editor {
+		f, err := s.clones.ReadFile(ctx, u.ID, branch, path)
+		if !errors.Is(err, gitservice.ErrNotCheckedOut) {
+			return f, err
+		}
+	}
+	return s.repo.ReadFile(ctx, branch, path)
+}
+
+func (s *server) SaveFile(ctx context.Context, req SaveFileRequestObject) (SaveFileResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return SaveFile403JSONResponse(forbidden), nil
+	}
+	f, err := s.clones.WriteFile(ctx, u.ID, req.Params.Path, req.Body.Content, req.Body.BaseBlob)
+	if err != nil {
+		status, body := s.mapError(ctx, err)
+		switch status {
+		case http.StatusBadRequest:
+			return SaveFile400JSONResponse{body}, nil
+		case http.StatusNotFound:
+			return SaveFile404JSONResponse(body), nil
+		case http.StatusConflict:
+			return SaveFile409JSONResponse(body), nil
+		default:
+			return SaveFile500JSONResponse(body), nil
+		}
+	}
+	return SaveFile200JSONResponse(fileContent(f)), nil
+}
+
+func (s *server) RestoreFile(ctx context.Context, req RestoreFileRequestObject) (RestoreFileResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return RestoreFile403JSONResponse(forbidden), nil
+	}
+	f, err := s.clones.Restore(ctx, u.ID, req.Params.Path)
+	if err != nil {
+		status, body := s.mapError(ctx, err)
+		switch status {
+		case http.StatusBadRequest:
+			return RestoreFile400JSONResponse{body}, nil
+		case http.StatusNotFound:
+			return RestoreFile404JSONResponse(body), nil
+		default:
+			return RestoreFile500JSONResponse(body), nil
+		}
+	}
+	return RestoreFile200JSONResponse(fileContent(f)), nil
+}
+
+func (s *server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetStatusResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return GetStatus403JSONResponse(forbidden), nil
+	}
+	st, err := s.clones.Status(ctx, u.ID)
+	if err != nil {
+		s.log.ErrorContext(ctx, "status", "err", err)
+		return GetStatus500JSONResponse(internalError), nil
+	}
+	files := make([]ChangedFile, 0, len(st.Files))
+	for _, f := range st.Files {
+		files = append(files, ChangedFile{Path: f.Path, State: ChangedFileState(f.State)})
+	}
+	return GetStatus200JSONResponse{Branch: st.Branch, Files: files}, nil
+}
+
+func fileContent(f gitservice.File) FileContent {
+	return FileContent{Branch: f.Branch, Commit: f.Commit, Path: f.Path, Blob: f.Blob, Content: f.Content}
+}
+
+var (
+	internalError = Error{Code: INTERNAL, Message: "internal error"}
+	forbidden     = Error{Code: FORBIDDEN, Message: "only an editor can change files"}
+)
 
 // mapError turns a git layer error into an HTTP status and an API error.
 // Messages of internal errors are logged, not returned: they may contain
@@ -118,6 +213,8 @@ func (s *server) mapError(ctx context.Context, err error) (int, ErrorJSONRespons
 		return http.StatusNotFound, ErrorJSONResponse{Code: BRANCHNOTFOUND, Message: err.Error()}
 	case errors.Is(err, gitservice.ErrFileNotFound):
 		return http.StatusNotFound, ErrorJSONResponse{Code: FILENOTFOUND, Message: err.Error()}
+	case errors.Is(err, gitservice.ErrFileChanged):
+		return http.StatusConflict, ErrorJSONResponse{Code: FILECHANGED, Message: err.Error()}
 	default:
 		s.log.ErrorContext(ctx, "request failed", "err", err)
 		return http.StatusInternalServerError, ErrorJSONResponse(internalError)

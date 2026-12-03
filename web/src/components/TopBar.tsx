@@ -6,13 +6,15 @@ type Props = {
   branches: BranchList | undefined;
   branch: string | null;
   onBranch: (name: string) => void;
+  /** Why files cannot be edited here, or null when they can. */
+  readOnlyReason: string | null;
   user: User;
   onLogout: () => Promise<void>;
 };
 
 const roleLabel: Record<User["role"], string> = { editor: "редактор", viewer: "читатель" };
 
-export function TopBar({ branches, branch, onBranch, user, onLogout }: Props) {
+export function TopBar({ branches, branch, onBranch, readOnlyReason, user, onLogout }: Props) {
   const [leaving, setLeaving] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -81,10 +83,12 @@ export function TopBar({ branches, branch, onBranch, user, onLogout }: Props) {
         )}
       </div>
       <div className="spacer" />
-      <span className="chip ok" title="Редактирование пока недоступно">
-        <Icon name="eye" />
-        Только чтение
-      </span>
+      {readOnlyReason && (
+        <span className="chip ok" title={readOnlyReason}>
+          <Icon name="eye" />
+          Только чтение
+        </span>
+      )}
       <div className="user" title={user.email}>
         <span>{user.name}</span>
         <span className="user-role">{roleLabel[user.role]}</span>

@@ -1,0 +1,31 @@
+meta {
+  name: Save file
+  type: http
+  seq: 2
+}
+
+put {
+  url: {{baseUrl}}/api/file?path={{filePath}}
+  body: json
+  auth: none
+}
+
+params:query {
+  path: {{filePath}}
+}
+
+body:json {
+  {}
+}
+
+script:pre-request {
+  req.setBody({
+    content: bru.getVar("content") + "\nEdited from Bruno.\n",
+    baseBlob: bru.getVar("blob"),
+  });
+}
+
+assert {
+  res.status: eq 200
+  res.body.blob: neq {{blob}}
+}

@@ -9,6 +9,7 @@ export type FileList = components["schemas"]["FileList"];
 export type FileContent = components["schemas"]["FileContent"];
 export type ApiError = components["schemas"]["Error"];
 export type User = components["schemas"]["User"];
+export type Status = components["schemas"]["Status"];
 
 const client = createClient<paths>({ baseUrl: "" });
 
@@ -27,11 +28,13 @@ const messages: Record<ApiError["code"], string> = {
   UNSUPPORTED_MEDIA_TYPE: "Некорректный запрос.",
   INVALID_CREDENTIALS: "Неверный логин или пароль.",
   UNAUTHENTICATED: "Сессия закончилась. Войдите снова.",
+  FORBIDDEN: "Править файлы может только редактор.",
   INVALID_BRANCH: "Некорректное имя ветки.",
   INVALID_PATH: "Некорректный путь к файлу.",
   BRANCH_NOT_FOUND: "Такой ветки нет в репозитории.",
   FILE_NOT_FOUND: "Этого файла нет в выбранной ветке.",
   UNSUPPORTED_FILE: "Этот файл нельзя открыть: поддерживаются .md-файлы в UTF-8 размером до 5 МБ.",
+  FILE_CHANGED: "Файл уже сохранён в другой вкладке. Скопируйте свои правки и обновите страницу.",
   INTERNAL: "Ошибка сервера. Попробуйте ещё раз.",
 };
 
@@ -64,4 +67,14 @@ export const api = {
   listFiles: async (branch: string) => unwrap(await client.GET("/api/files", { params: { query: { branch } } })),
   getFile: async (branch: string, path: string) =>
     unwrap(await client.GET("/api/file", { params: { query: { branch, path } } })),
+  status: async () => unwrap(await client.GET("/api/status")),
+  saveFile: async (path: string, content: string, baseBlob: string) =>
+    unwrap(await client.PUT("/api/file", { params: { query: { path } }, body: { content, baseBlob } })),
+  restoreFile: async (path: string) =>
+    unwrap(
+      await client.POST("/api/file/restore", {
+        params: { query: { path } },
+        headers: { "Content-Type": "application/json" },
+      }),
+    ),
 };

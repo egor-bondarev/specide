@@ -78,7 +78,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           routes(httpapi.NewHandler(mirror, db, log, cfg.CookieSecure), webui.Handler()),
+		Handler:           routes(httpapi.NewHandler(mirror, gitservice.NewClones(mirror, cfg.ClonesDir(), cfg.RemoteURL), db, log, cfg.CookieSecure), webui.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
