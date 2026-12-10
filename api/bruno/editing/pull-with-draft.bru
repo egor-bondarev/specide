@@ -1,0 +1,20 @@
+meta {
+  name: Pull - refused while a saved edit is not committed
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/pull
+  body: json
+  auth: none
+}
+
+body:json {
+  {}
+}
+
+assert {
+  res.status: eq 409
+  res.body.code: eq UNCOMMITTED_CHANGES
+}

@@ -190,3 +190,7 @@ button.rail:active:not(.on) { background: #dde0e5; }
 .new-branch-row { display: flex; gap: 6px; }
 .new-branch input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; font: inherit; font-size: 13.5px; color: var(--text); background: #fff; border: 1px solid var(--control-border); border-radius: 6px; }
 .new-branch input:focus-visible { outline-offset: 0; }
+.sync { display: grid; gap: 6px; margin: 0 8px 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.sync-counts { margin: 0; font-size: 13px; color: var(--muted); }
+.sync-actions { display: flex; gap: 6px; }
+.sync .hint { margin: 0; }

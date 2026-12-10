@@ -10,12 +10,16 @@ type Props = {
   dirty: boolean;
   onOpen: (path: string) => void;
   onCommit: (message: string, files: { path: string; blob: string }[]) => Promise<string>;
+  onPush: () => Promise<void>;
+  onPull: () => Promise<void>;
+  /** Why the last fetch failed: the counts may be old. */
+  fetchError: string | null;
 };
 
 const stateLabel = { modified: "изменён", added: "новый", deleted: "удалён" } as const;
 
 /** ChangesPanel lists uncommitted files of the editor's clone and commits the checked ones. */
-export function ChangesPanel({ status, error, activePath, dirty, onOpen, onCommit }: Props) {
+export function ChangesPanel({ status, error, activePath, dirty, onOpen, onCommit, onPush, onPull, fetchError }: Props) {
   // Unchecked, not checked: a file saved later is in the next commit by default.
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   const [message, setMessage] = useState("");
@@ -57,12 +61,48 @@ export function ChangesPanel({ status, error, activePath, dirty, onOpen, onCommi
     }
   };
 
+  const sync = async (action: () => Promise<void>, done: string) => {
+    setBusy(true);
+    setResult(null);
+    try {
+      await action();
+      setResult({ ok: true, text: done });
+    } catch (err) {
+      setResult({ ok: false, text: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const published = status.upstream !== undefined;
+
   return (
     <div className="changes">
       <p className="changes-branch">
         <Icon name="branch" size={14} />
         {status.branch}
       </p>
+      <div className="sync">
+        <p className="sync-counts">
+          {published ? `Не отправлено: ${status.ahead}. Можно получить: ${status.behind}.` : "Ветки ещё нет на сервере."}
+        </p>
+        <div className="sync-actions">
+          <button
+            className="btn"
+            disabled={busy || !published || status.behind === 0}
+            onClick={() => void sync(onPull, "Изменения коллег получены.")}
+          >
+            Получить
+          </button>
+          <button
+            className="btn"
+            disabled={busy || (published && status.ahead === 0)}
+            onClick={() => void sync(onPush, `Ветка ${status.branch} отправлена.`)}
+          >
+            Отправить
+          </button>
+        </div>
+        {fetchError && <p className="hint">Числа могут быть устаревшими: {fetchError}</p>}
+      </div>
       {status.files.length === 0 ? (
         <p className="status">Изменений нет. Сохранённые правки появятся здесь.</p>
       ) : (

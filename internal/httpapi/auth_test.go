@@ -92,6 +92,21 @@ var calls = map[string]caller{
 		require.NoError(t, err)
 		return r.StatusCode()
 	},
+	"fetchRemote": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
+		r, err := c.FetchRemoteWithResponse(context.Background())
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
+	"push": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
+		r, err := c.PushWithResponse(context.Background())
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
+	"pull": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
+		r, err := c.PullWithResponse(context.Background())
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
 	"switchBranch": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
 		r, err := c.SwitchBranchWithResponse(context.Background(), apiclient.SwitchBranchJSONRequestBody{Name: "main"})
 		require.NoError(t, err)
@@ -116,6 +131,9 @@ var matrix = []struct {
 	{"commit", 401, 403, 200},
 	{"createBranch", 401, 403, 201},
 	{"switchBranch", 401, 403, 200},
+	{"fetchRemote", 401, 403, 200},
+	{"push", 401, 403, 200},
+	{"pull", 401, 403, 200},
 }
 
 func TestAuthorizationMatrix(t *testing.T) {

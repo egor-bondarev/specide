@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Spec IDE API
-  version: 0.4.3
+  version: 0.5.0
   description: |
     REST API of Spec IDE. A viewer reads branches, files and file contents
     from the server-side mirror of the remote repository. An editor has a
@@ -310,6 +310,89 @@ paths:
           $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
+  /api/fetch:
+    post:
+      operationId: fetchRemote
+      summary: Get new commits of the remote without touching the working tree
+      description: |
+        Syncs the server's mirror with the remote and updates the editor's clone
+        from it, so the status counts commits to pull. When the remote cannot be
+        reached, the answer is 502 REMOTE_UNAVAILABLE.
+      responses:
+        "200":
+          description: Status of the clone
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+  /api/push:
+    post:
+      operationId: push
+      summary: Send the commits of the checked-out branch to the remote
+      description: |
+        Pushes the branch and makes the remote branch its upstream; uncommitted
+        changes stay in the clone. When someone pushed first, the answer is 409
+        PUSH_REJECTED: pull, then push again. When the remote refuses the branch
+        itself (a protected branch, a server hook), 409 PUSH_DENIED with the
+        remote's reason in the message.
+      responses:
+        "200":
+          description: Status of the clone
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+  /api/pull:
+    post:
+      operationId: pull
+      summary: Put local commits on top of the remote branch
+      description: |
+        Fetches, then rebases the local commits of the checked-out branch onto its
+        remote branch, without merge commits. Needs a clean working tree, otherwise
+        409 UNCOMMITTED_CHANGES. When local and remote commits change the same
+        lines, the pull is undone and the answer is 409 PULL_CONFLICT with the
+        files in `files`. A branch that was never pushed has nothing to pull.
+      responses:
+        "200":
+          description: Status of the clone
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
   /api/status:
     get:
       operationId: getStatus
@@ -469,11 +552,20 @@ components:
           description: Hash of the file on disk; absent for a deleted file. Send it back on commit.
     Status:
       type: object
-      required: [branch, files]
+      required: [branch, ahead, behind, files]
       properties:
         branch:
           type: string
           description: Branch checked out in the clone; only it can be edited
+        upstream:
+          type: string
+          description: Remote branch it tracks, such as origin/main; absent until the branch is pushed
+        ahead:
+          type: integer
+          description: Commits to push. Without upstream, commits that are on no remote branch
+        behind:
+          type: integer
+          description: Commits to pull, as of the last fetch
         files:
           type: array
           description: Files with uncommitted changes
@@ -527,11 +619,16 @@ components:
             - INVALID_COMMIT
             - BRANCH_EXISTS
             - SWITCH_CONFLICT
+            - PUSH_REJECTED
+            - PUSH_DENIED
+            - UNCOMMITTED_CHANGES
+            - PULL_CONFLICT
+            - REMOTE_UNAVAILABLE
             - INTERNAL
         message:
           type: string
         files:
           type: array
-          description: With SWITCH_CONFLICT, the uncommitted files the branch would overwrite
+          description: With SWITCH_CONFLICT, the uncommitted files the branch would overwrite; with PULL_CONFLICT, the files both sides changed
           items:
             type: string

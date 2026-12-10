@@ -40,6 +40,9 @@ type Workspaces interface {
 	Branches(ctx context.Context, user int64) ([]gitservice.Branch, error)
 	SwitchBranch(ctx context.Context, user int64, branch string) (gitservice.Status, error)
 	CreateBranch(ctx context.Context, user int64, branch string) (gitservice.Status, error)
+	Fetch(ctx context.Context, user int64) (gitservice.Status, error)
+	Push(ctx context.Context, user int64) (gitservice.Status, error)
+	Pull(ctx context.Context, user int64) (gitservice.Status, error)
 }
 
 // NewHandler returns the HTTP handler for all /api routes. secureCookie
@@ -255,6 +258,62 @@ func (s *server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 	return GetStatus200JSONResponse(apiStatus(st)), nil
 }
 
+func (s *server) FetchRemote(ctx context.Context, _ FetchRemoteRequestObject) (FetchRemoteResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return FetchRemote403JSONResponse(forbidden), nil
+	}
+	st, err := s.clones.Fetch(ctx, u.ID)
+	if err != nil {
+		status, body := s.mapError(ctx, err)
+		if status == http.StatusBadGateway {
+			return FetchRemote502JSONResponse(body), nil
+		}
+		return FetchRemote500JSONResponse(body), nil
+	}
+	return FetchRemote200JSONResponse(apiStatus(st)), nil
+}
+
+func (s *server) Push(ctx context.Context, _ PushRequestObject) (PushResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return Push403JSONResponse(forbidden), nil
+	}
+	st, err := s.clones.Push(ctx, u.ID)
+	if err != nil {
+		status, body := s.mapError(ctx, err)
+		switch status {
+		case http.StatusConflict:
+			return Push409JSONResponse(body), nil
+		case http.StatusBadGateway:
+			return Push502JSONResponse(body), nil
+		default:
+			return Push500JSONResponse(body), nil
+		}
+	}
+	return Push200JSONResponse(apiStatus(st)), nil
+}
+
+func (s *server) Pull(ctx context.Context, _ PullRequestObject) (PullResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return Pull403JSONResponse(forbidden), nil
+	}
+	st, err := s.clones.Pull(ctx, u.ID)
+	if err != nil {
+		status, body := s.mapError(ctx, err)
+		switch status {
+		case http.StatusConflict:
+			return Pull409JSONResponse(body), nil
+		case http.StatusBadGateway:
+			return Pull502JSONResponse(body), nil
+		default:
+			return Pull500JSONResponse(body), nil
+		}
+	}
+	return Pull200JSONResponse(apiStatus(st)), nil
+}
+
 func apiStatus(st gitservice.Status) Status {
 	files := make([]ChangedFile, 0, len(st.Files))
 	for _, f := range st.Files {
@@ -264,7 +323,11 @@ func apiStatus(st gitservice.Status) Status {
 		}
 		files = append(files, cf)
 	}
-	return Status{Branch: st.Branch, Files: files}
+	out := Status{Branch: st.Branch, Ahead: st.Ahead, Behind: st.Behind, Files: files}
+	if st.Upstream != "" {
+		out.Upstream = &st.Upstream
+	}
+	return out
 }
 
 func (s *server) Commit(ctx context.Context, req CommitRequestObject) (CommitResponseObject, error) {
@@ -305,6 +368,7 @@ var (
 // paths and remote URLs.
 func (s *server) mapError(ctx context.Context, err error) (int, ErrorJSONResponse) {
 	var conflict *gitservice.ConflictError
+	var pullConflict *gitservice.PullConflictError
 	switch {
 	case errors.Is(err, gitservice.ErrInvalidBranch):
 		return http.StatusBadRequest, ErrorJSONResponse{Code: INVALIDBRANCH, Message: err.Error()}
@@ -322,6 +386,18 @@ func (s *server) mapError(ctx context.Context, err error) (int, ErrorJSONRespons
 		return http.StatusConflict, ErrorJSONResponse{Code: FILECHANGED, Message: err.Error()}
 	case errors.Is(err, gitservice.ErrBranchExists):
 		return http.StatusConflict, ErrorJSONResponse{Code: BRANCHEXISTS, Message: err.Error()}
+	case errors.Is(err, gitservice.ErrPushRejected):
+		return http.StatusConflict, ErrorJSONResponse{Code: PUSHREJECTED, Message: err.Error()}
+	case errors.Is(err, gitservice.ErrPushDenied):
+		return http.StatusConflict, ErrorJSONResponse{Code: PUSHDENIED, Message: err.Error()}
+	case errors.Is(err, gitservice.ErrUncommittedChanges):
+		return http.StatusConflict, ErrorJSONResponse{Code: UNCOMMITTEDCHANGES, Message: err.Error()}
+	case errors.As(err, &pullConflict):
+		return http.StatusConflict, ErrorJSONResponse{Code: PULLCONFLICT, Message: err.Error(), Files: &pullConflict.Files}
+	case errors.Is(err, gitservice.ErrRemoteUnavailable):
+		// The cause may hold the remote URL or SSH output: log it, do not return it.
+		s.log.ErrorContext(ctx, "remote unavailable", "err", err)
+		return http.StatusBadGateway, ErrorJSONResponse{Code: REMOTEUNAVAILABLE, Message: gitservice.ErrRemoteUnavailable.Error()}
 	case errors.As(err, &conflict):
 		return http.StatusConflict, ErrorJSONResponse{Code: SWITCHCONFLICT, Message: err.Error(), Files: &conflict.Files}
 	default:

@@ -49,8 +49,13 @@ const (
 	INVALIDCREDENTIALS   ErrorCode = "INVALID_CREDENTIALS"
 	INVALIDPATH          ErrorCode = "INVALID_PATH"
 	INVALIDREQUEST       ErrorCode = "INVALID_REQUEST"
+	PULLCONFLICT         ErrorCode = "PULL_CONFLICT"
+	PUSHDENIED           ErrorCode = "PUSH_DENIED"
+	PUSHREJECTED         ErrorCode = "PUSH_REJECTED"
+	REMOTEUNAVAILABLE    ErrorCode = "REMOTE_UNAVAILABLE"
 	SWITCHCONFLICT       ErrorCode = "SWITCH_CONFLICT"
 	UNAUTHENTICATED      ErrorCode = "UNAUTHENTICATED"
+	UNCOMMITTEDCHANGES   ErrorCode = "UNCOMMITTED_CHANGES"
 	UNSUPPORTEDFILE      ErrorCode = "UNSUPPORTED_FILE"
 	UNSUPPORTEDMEDIATYPE ErrorCode = "UNSUPPORTED_MEDIA_TYPE"
 )
@@ -80,9 +85,19 @@ func (e ErrorCode) Valid() bool {
 		return true
 	case INVALIDREQUEST:
 		return true
+	case PULLCONFLICT:
+		return true
+	case PUSHDENIED:
+		return true
+	case PUSHREJECTED:
+		return true
+	case REMOTEUNAVAILABLE:
+		return true
 	case SWITCHCONFLICT:
 		return true
 	case UNAUTHENTICATED:
+		return true
+	case UNCOMMITTEDCHANGES:
 		return true
 	case UNSUPPORTEDFILE:
 		return true
@@ -183,7 +198,7 @@ type CommitResult struct {
 type Error struct {
 	Code ErrorCode `json:"code"`
 
-	// Files With SWITCH_CONFLICT, the uncommitted files the branch would overwrite
+	// Files With SWITCH_CONFLICT, the uncommitted files the branch would overwrite; with PULL_CONFLICT, the files both sides changed
 	Files   *[]string `json:"files,omitempty"`
 	Message string    `json:"message"`
 }
@@ -232,11 +247,20 @@ type SaveFileRequest struct {
 
 // Status defines model for Status.
 type Status struct {
+	// Ahead Commits to push. Without upstream, commits that are on no remote branch
+	Ahead int `json:"ahead"`
+
+	// Behind Commits to pull, as of the last fetch
+	Behind int `json:"behind"`
+
 	// Branch Branch checked out in the clone; only it can be edited
 	Branch string `json:"branch"`
 
 	// Files Files with uncommitted changes
 	Files []ChangedFile `json:"files"`
+
+	// Upstream Remote branch it tracks, such as origin/main; absent until the branch is pushed
+	Upstream *string `json:"upstream,omitempty"`
 }
 
 // User defines model for User.
@@ -321,6 +345,9 @@ type ServerInterface interface {
 	// Commit Commit selected files of the editor's clone
 	// (POST /api/commit)
 	Commit(w http.ResponseWriter, r *http.Request)
+	// FetchRemote Get new commits of the remote without touching the working tree
+	// (POST /api/fetch)
+	FetchRemote(w http.ResponseWriter, r *http.Request)
 	// GetFile Read a markdown file from a branch
 	// (GET /api/file)
 	GetFile(w http.ResponseWriter, r *http.Request, params GetFileParams)
@@ -342,6 +369,12 @@ type ServerInterface interface {
 	// GetMe The signed-in user and their role
 	// (GET /api/me)
 	GetMe(w http.ResponseWriter, r *http.Request)
+	// Pull Put local commits on top of the remote branch
+	// (POST /api/pull)
+	Pull(w http.ResponseWriter, r *http.Request)
+	// Push Send the commits of the checked-out branch to the remote
+	// (POST /api/push)
+	Push(w http.ResponseWriter, r *http.Request)
 	// GetStatus Branch checked out in the editor's clone and its uncommitted changes
 	// (GET /api/status)
 	GetStatus(w http.ResponseWriter, r *http.Request)
@@ -403,6 +436,20 @@ func (siw *ServerInterfaceWrapper) Commit(w http.ResponseWriter, r *http.Request
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.Commit(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FetchRemote operation middleware
+func (siw *ServerInterfaceWrapper) FetchRemote(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FetchRemote(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -612,6 +659,34 @@ func (siw *ServerInterfaceWrapper) GetMe(w http.ResponseWriter, r *http.Request)
 	handler.ServeHTTP(w, r)
 }
 
+// Pull operation middleware
+func (siw *ServerInterfaceWrapper) Pull(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.Pull(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// Push operation middleware
+func (siw *ServerInterfaceWrapper) Push(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.Push(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetStatus operation middleware
 func (siw *ServerInterfaceWrapper) GetStatus(w http.ResponseWriter, r *http.Request) {
 
@@ -757,6 +832,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/file", wrapper.SaveFile)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/file/restore", wrapper.RestoreFile)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/commit", wrapper.Commit)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/fetch", wrapper.FetchRemote)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/push", wrapper.Push)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/pull", wrapper.Pull)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/status", wrapper.GetStatus)
 
 	return m
@@ -1141,6 +1219,97 @@ func (response Commit500JSONResponse) VisitCommitResponse(w http.ResponseWriter)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FetchRemoteRequestObject struct {
+}
+
+type FetchRemoteResponseObject interface {
+	VisitFetchRemoteResponse(w http.ResponseWriter) error
+}
+
+type FetchRemote200JSONResponse Status
+
+func (response FetchRemote200JSONResponse) VisitFetchRemoteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FetchRemote401JSONResponse struct{ ErrorJSONResponse }
+
+func (response FetchRemote401JSONResponse) VisitFetchRemoteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FetchRemote403JSONResponse Error
+
+func (response FetchRemote403JSONResponse) VisitFetchRemoteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FetchRemote415JSONResponse Error
+
+func (response FetchRemote415JSONResponse) VisitFetchRemoteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FetchRemote500JSONResponse Error
+
+func (response FetchRemote500JSONResponse) VisitFetchRemoteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type FetchRemote502JSONResponse Error
+
+func (response FetchRemote502JSONResponse) VisitFetchRemoteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -1742,6 +1911,216 @@ func (response GetMe500JSONResponse) VisitGetMeResponse(w http.ResponseWriter) e
 	return err
 }
 
+type PullRequestObject struct {
+}
+
+type PullResponseObject interface {
+	VisitPullResponse(w http.ResponseWriter) error
+}
+
+type Pull200JSONResponse Status
+
+func (response Pull200JSONResponse) VisitPullResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Pull401JSONResponse struct{ ErrorJSONResponse }
+
+func (response Pull401JSONResponse) VisitPullResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Pull403JSONResponse Error
+
+func (response Pull403JSONResponse) VisitPullResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Pull409JSONResponse Error
+
+func (response Pull409JSONResponse) VisitPullResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Pull415JSONResponse Error
+
+func (response Pull415JSONResponse) VisitPullResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Pull500JSONResponse Error
+
+func (response Pull500JSONResponse) VisitPullResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Pull502JSONResponse Error
+
+func (response Pull502JSONResponse) VisitPullResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PushRequestObject struct {
+}
+
+type PushResponseObject interface {
+	VisitPushResponse(w http.ResponseWriter) error
+}
+
+type Push200JSONResponse Status
+
+func (response Push200JSONResponse) VisitPushResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Push401JSONResponse struct{ ErrorJSONResponse }
+
+func (response Push401JSONResponse) VisitPushResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Push403JSONResponse Error
+
+func (response Push403JSONResponse) VisitPushResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Push409JSONResponse Error
+
+func (response Push409JSONResponse) VisitPushResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Push415JSONResponse Error
+
+func (response Push415JSONResponse) VisitPushResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Push500JSONResponse Error
+
+func (response Push500JSONResponse) VisitPushResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type Push502JSONResponse Error
+
+func (response Push502JSONResponse) VisitPushResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetStatusRequestObject struct {
 }
 
@@ -1819,6 +2198,9 @@ type StrictServerInterface interface {
 	// Commit Commit selected files of the editor's clone
 	// (POST /api/commit)
 	Commit(ctx context.Context, request CommitRequestObject) (CommitResponseObject, error)
+	// FetchRemote Get new commits of the remote without touching the working tree
+	// (POST /api/fetch)
+	FetchRemote(ctx context.Context, request FetchRemoteRequestObject) (FetchRemoteResponseObject, error)
 	// GetFile Read a markdown file from a branch
 	// (GET /api/file)
 	GetFile(ctx context.Context, request GetFileRequestObject) (GetFileResponseObject, error)
@@ -1840,6 +2222,12 @@ type StrictServerInterface interface {
 	// GetMe The signed-in user and their role
 	// (GET /api/me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
+	// Pull Put local commits on top of the remote branch
+	// (POST /api/pull)
+	Pull(ctx context.Context, request PullRequestObject) (PullResponseObject, error)
+	// Push Send the commits of the checked-out branch to the remote
+	// (POST /api/push)
+	Push(ctx context.Context, request PushRequestObject) (PushResponseObject, error)
 	// GetStatus Branch checked out in the editor's clone and its uncommitted changes
 	// (GET /api/status)
 	GetStatus(ctx context.Context, request GetStatusRequestObject) (GetStatusResponseObject, error)
@@ -1997,6 +2385,30 @@ func (sh *strictHandler) Commit(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CommitResponseObject); ok {
 		if err := validResponse.VisitCommitResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// FetchRemote operation middleware
+func (sh *strictHandler) FetchRemote(w http.ResponseWriter, r *http.Request) {
+	var request FetchRemoteRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.FetchRemote(ctx, request.(FetchRemoteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "FetchRemote")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(FetchRemoteResponseObject); ok {
+		if err := validResponse.VisitFetchRemoteResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -2187,6 +2599,54 @@ func (sh *strictHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMeResponseObject); ok {
 		if err := validResponse.VisitGetMeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// Pull operation middleware
+func (sh *strictHandler) Pull(w http.ResponseWriter, r *http.Request) {
+	var request PullRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.Pull(ctx, request.(PullRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "Pull")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PullResponseObject); ok {
+		if err := validResponse.VisitPullResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// Push operation middleware
+func (sh *strictHandler) Push(w http.ResponseWriter, r *http.Request) {
+	var request PushRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.Push(ctx, request.(PushRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "Push")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PushResponseObject); ok {
+		if err := validResponse.VisitPushResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

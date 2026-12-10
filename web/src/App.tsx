@@ -58,6 +58,18 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
   const isEditor = user.role === "editor";
   const branches = useQuery({ queryKey: ["branches"], queryFn: api.listBranches });
   const status = useQuery({ queryKey: ["status"], queryFn: api.status, enabled: isEditor });
+  // Fetch on load and every minute, so the counts of commits to pull stay fresh.
+  const fetched = useQuery({
+    queryKey: ["fetch"],
+    queryFn: async () => {
+      const st = await api.fetchRemote();
+      queryClient.setQueryData(["status"], st);
+      return st;
+    },
+    enabled: isEditor,
+    refetchInterval: 60_000,
+    retry: false,
+  });
   // An editor starts on the branch of their clone, a viewer on the remote default.
   const startBranch = isEditor && !status.error ? status.data?.branch : branches.data?.defaultBranch;
   const branch = selection.branch ?? startBranch ?? null;
@@ -126,6 +138,15 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
     rawSelect({ branch: st.branch, path: selection.path });
   };
 
+  // Push updates the mirror (branch list, viewer reads), pull the files themselves.
+  const sync = async (call: () => Promise<Status>) => {
+    try {
+      queryClient.setQueryData(["status"], await call());
+    } finally {
+      await queryClient.invalidateQueries({ predicate: (q) => ["status", "branches", "file", "files"].includes(q.queryKey[0] as string) });
+    }
+  };
+
   const path = selection.path;
   const edit: Edit | null =
     editable && path
@@ -188,6 +209,9 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
                   if (select({ branch: status.data!.branch, path: p })) setMode("changes");
                 }}
                 onCommit={commit}
+                onPush={() => sync(api.push)}
+                onPull={() => sync(api.pull)}
+                fetchError={fetched.error ? errorText(fetched.error) : null}
               />
             ) : (
               <>

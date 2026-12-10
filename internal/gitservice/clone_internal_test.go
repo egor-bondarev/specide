@@ -13,7 +13,7 @@ func TestParseStatus(t *testing.T) {
 		"# branch.oid 0123",
 		"# branch.head feature/limits",
 		"# branch.upstream origin/feature/limits",
-		"# branch.ab +1 -0",
+		"# branch.ab +1 -2",
 		"1 .M N... " + hashes + " specs/with space.md",
 		"1 D. N... " + hashes + " old.md",
 		"1 A. N... " + hashes + " staged.md",
@@ -27,7 +27,10 @@ func TestParseStatus(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, Status{
-		Branch: "feature/limits",
+		Branch:   "feature/limits",
+		Upstream: "origin/feature/limits",
+		Ahead:    1,
+		Behind:   2,
 		Files: []ChangedFile{
 			{Path: "specs/with space.md", State: StateModified},
 			{Path: "old.md", State: StateDeleted},

@@ -83,8 +83,9 @@ func TestWriteFile_SavesToWorkingTreeAndShowsInStatus(t *testing.T) {
 	st, err := clones.Status(context.Background(), alice)
 	require.NoError(t, err)
 	require.Equal(t, gitservice.Status{
-		Branch: "main",
-		Files:  []gitservice.ChangedFile{{Path: "specs/a.md", State: gitservice.StateModified, Blob: saved.Blob}},
+		Branch:   "main",
+		Upstream: "origin/main",
+		Files:    []gitservice.ChangedFile{{Path: "specs/a.md", State: gitservice.StateModified, Blob: saved.Blob}},
 	}, st)
 }
 

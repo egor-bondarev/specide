@@ -55,7 +55,8 @@ func TestSwitchBranch_EditorWorksOnRemoteBranch(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, r.StatusCode(), string(r.Body))
-	require.Equal(t, apiclient.Status{Branch: "feature", Files: []apiclient.ChangedFile{}}, *r.JSON200)
+	upstream := "origin/feature"
+	require.Equal(t, apiclient.Status{Branch: "feature", Upstream: &upstream, Files: []apiclient.ChangedFile{}}, *r.JSON200)
 	b := getFile(t, editor, "feature", "b.md")
 	require.Equal(t, http.StatusOK, saveFile(t, editor, "b.md", "# B\n\nDraft.\n", b.Blob).StatusCode(), "the branch is editable now")
 	require.Equal(t, "# Specs\n", getFile(t, editor, "main", "README.md").Content, "main is read from the mirror")

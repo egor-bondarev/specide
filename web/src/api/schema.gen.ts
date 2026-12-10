@@ -186,6 +186,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fetch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Get new commits of the remote without touching the working tree
+         * @description Syncs the server's mirror with the remote and updates the editor's clone
+         *     from it, so the status counts commits to pull. When the remote cannot be
+         *     reached, the answer is 502 REMOTE_UNAVAILABLE.
+         */
+        post: operations["fetchRemote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send the commits of the checked-out branch to the remote
+         * @description Pushes the branch and makes the remote branch its upstream; uncommitted
+         *     changes stay in the clone. When someone pushed first, the answer is 409
+         *     PUSH_REJECTED: pull, then push again. When the remote refuses the branch
+         *     itself (a protected branch, a server hook), 409 PUSH_DENIED with the
+         *     remote's reason in the message.
+         */
+        post: operations["push"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pull": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Put local commits on top of the remote branch
+         * @description Fetches, then rebases the local commits of the checked-out branch onto its
+         *     remote branch, without merge commits. Needs a clean working tree, otherwise
+         *     409 UNCOMMITTED_CHANGES. When local and remote commits change the same
+         *     lines, the pull is undone and the answer is 409 PULL_CONFLICT with the
+         *     files in `files`. A branch that was never pushed has nothing to pull.
+         */
+        post: operations["pull"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/status": {
         parameters: {
             query?: never;
@@ -269,6 +339,12 @@ export interface components {
         Status: {
             /** @description Branch checked out in the clone; only it can be edited */
             branch: string;
+            /** @description Remote branch it tracks, such as origin/main; absent until the branch is pushed */
+            upstream?: string;
+            /** @description Commits to push. Without upstream, commits that are on no remote branch */
+            ahead: number;
+            /** @description Commits to pull, as of the last fetch */
+            behind: number;
             /** @description Files with uncommitted changes */
             files: components["schemas"]["ChangedFile"][];
         };
@@ -288,9 +364,9 @@ export interface components {
         };
         Error: {
             /** @enum {string} */
-            code: "INVALID_REQUEST" | "UNSUPPORTED_MEDIA_TYPE" | "INVALID_CREDENTIALS" | "UNAUTHENTICATED" | "FORBIDDEN" | "INVALID_BRANCH" | "INVALID_PATH" | "BRANCH_NOT_FOUND" | "FILE_NOT_FOUND" | "UNSUPPORTED_FILE" | "FILE_CHANGED" | "INVALID_COMMIT" | "BRANCH_EXISTS" | "SWITCH_CONFLICT" | "INTERNAL";
+            code: "INVALID_REQUEST" | "UNSUPPORTED_MEDIA_TYPE" | "INVALID_CREDENTIALS" | "UNAUTHENTICATED" | "FORBIDDEN" | "INVALID_BRANCH" | "INVALID_PATH" | "BRANCH_NOT_FOUND" | "FILE_NOT_FOUND" | "UNSUPPORTED_FILE" | "FILE_CHANGED" | "INVALID_COMMIT" | "BRANCH_EXISTS" | "SWITCH_CONFLICT" | "PUSH_REJECTED" | "PUSH_DENIED" | "UNCOMMITTED_CHANGES" | "PULL_CONFLICT" | "REMOTE_UNAVAILABLE" | "INTERNAL";
             message: string;
-            /** @description With SWITCH_CONFLICT, the uncommitted files the branch would overwrite */
+            /** @description With SWITCH_CONFLICT, the uncommitted files the branch would overwrite; with PULL_CONFLICT, the files both sides changed */
             files?: string[];
         };
     };
@@ -628,6 +704,83 @@ export interface operations {
             409: components["responses"]["Error"];
             415: components["responses"]["Error"];
             500: components["responses"]["Error"];
+        };
+    };
+    fetchRemote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Status of the clone */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            415: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+            502: components["responses"]["Error"];
+        };
+    };
+    push: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Status of the clone */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            415: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+            502: components["responses"]["Error"];
+        };
+    };
+    pull: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Status of the clone */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            415: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+            502: components["responses"]["Error"];
         };
     };
     getStatus: {

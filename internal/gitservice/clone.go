@@ -56,10 +56,16 @@ type Author struct {
 	Email string
 }
 
-// Status is the checked-out branch of a clone and its uncommitted changes.
+// Status is the checked-out branch of a clone, how it stands against the
+// remote as of the last fetch, and its uncommitted changes. Upstream is empty
+// for a branch that was never pushed; Ahead then counts commits that are on
+// no remote branch.
 type Status struct {
-	Branch string
-	Files  []ChangedFile
+	Branch   string
+	Upstream string
+	Ahead    int
+	Behind   int
+	Files    []ChangedFile
 }
 
 // Clones holds the working clones of editors, one per user, created from the
@@ -254,6 +260,15 @@ func (c *Clones) status(ctx context.Context, cl *clone) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	if st.Upstream == "" {
+		out, err := c.mirror.git.Run(ctx, cl.dir, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")
+		if err != nil {
+			return Status{}, fmt.Errorf("count unpushed commits: %w", err)
+		}
+		if st.Ahead, err = strconv.Atoi(strings.TrimSpace(string(out))); err != nil {
+			return Status{}, fmt.Errorf("count unpushed commits: %w", err)
+		}
+	}
 	var present []int
 	args := []string{"hash-object", "--no-filters", "--"}
 	for i, f := range st.Files {
@@ -381,6 +396,12 @@ func parseStatus(out []byte) (Status, error) {
 		case rec == "":
 		case strings.HasPrefix(rec, "# branch.head "):
 			st.Branch = strings.TrimPrefix(rec, "# branch.head ")
+		case strings.HasPrefix(rec, "# branch.upstream "):
+			st.Upstream = strings.TrimPrefix(rec, "# branch.upstream ")
+		case strings.HasPrefix(rec, "# branch.ab "):
+			if _, err := fmt.Sscanf(rec, "# branch.ab +%d -%d", &st.Ahead, &st.Behind); err != nil {
+				return Status{}, fmt.Errorf("status: unexpected record %q", rec)
+			}
 		case strings.HasPrefix(rec, "# "):
 		case strings.HasPrefix(rec, "? "):
 			st.Files = append(st.Files, ChangedFile{Path: rec[2:], State: StateAdded})

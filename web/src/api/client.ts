@@ -37,6 +37,11 @@ const messages: Record<ApiError["code"], string> = {
   INVALID_COMMIT: "Коммиту нужны сообщение и хотя бы один файл.",
   FILE_CHANGED: "Файл уже сохранён в другой вкладке. Скопируйте свои правки и обновите страницу.",
   BRANCH_EXISTS: "Ветка с таким именем уже есть. Выберите её в списке или придумайте другое имя.",
+  PUSH_REJECTED: "В ветке на сервере есть коммиты, которых у вас нет. Нажмите «Получить», затем отправьте снова.",
+  PUSH_DENIED: "Сервер репозитория не принял ветку: она защищена или её отклонила проверка на сервере. Создайте свою ветку и отправьте её.",
+  UNCOMMITTED_CHANGES: "Получить изменения можно только без правок вне коммита. Сделайте коммит или откатите их.",
+  PULL_CONFLICT: "Ваши коммиты и изменения коллег правят одни и те же строки. Получение отменено, всё осталось как было; в Spec IDE такой конфликт пока не решить.",
+  REMOTE_UNAVAILABLE: "Не удалось связаться с репозиторием. Попробуйте позже или сообщите администратору.",
   SWITCH_CONFLICT: "Ветку не открыть: она меняет файлы, в которых есть ваши правки без коммита. Сделайте коммит или откатите их.",
   INTERNAL: "Ошибка сервера. Попробуйте ещё раз.",
 };
@@ -81,6 +86,10 @@ export const api = {
     unwrap(await client.POST("/api/commit", { body: { message, files } })),
   createBranch: async (name: string) => unwrap(await client.POST("/api/branches", { body: { name } })),
   switchBranch: async (name: string) => unwrap(await client.POST("/api/branches/switch", { body: { name } })),
+  // Writes must be JSON (CSRF protection), even without a body.
+  fetchRemote: async () => unwrap(await client.POST("/api/fetch", { headers: { "Content-Type": "application/json" } })),
+  push: async () => unwrap(await client.POST("/api/push", { headers: { "Content-Type": "application/json" } })),
+  pull: async () => unwrap(await client.POST("/api/pull", { headers: { "Content-Type": "application/json" } })),
   restoreFile: async (path: string) =>
     unwrap(
       await client.POST("/api/file/restore", {

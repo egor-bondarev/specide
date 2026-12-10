@@ -1,0 +1,25 @@
+meta {
+  name: Push - nothing to send
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/push
+  body: json
+  auth: none
+}
+
+body:json {
+  {}
+}
+
+script:pre-request {
+  // Never sends real work: commits made by hand in the dev clone are pushed only from the UI.
+  if (bru.getVar("ahead") !== 0) bru.runner.skipRequest();
+}
+
+assert {
+  res.status: eq 200
+  res.body.ahead: eq 0
+}

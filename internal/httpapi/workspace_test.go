@@ -124,9 +124,11 @@ func TestGetStatus_ListsSavedFiles(t *testing.T) {
 	r, err := editor.GetStatusWithResponse(context.Background())
 
 	require.NoError(t, err)
+	upstream := "origin/main"
 	require.Equal(t, apiclient.Status{
-		Branch: "main",
-		Files:  []apiclient.ChangedFile{{Path: "README.md", State: apiclient.Modified, Blob: &saved.JSON200.Blob}},
+		Branch:   "main",
+		Upstream: &upstream,
+		Files:    []apiclient.ChangedFile{{Path: "README.md", State: apiclient.Modified, Blob: &saved.JSON200.Blob}},
 	}, *r.JSON200)
 }
 

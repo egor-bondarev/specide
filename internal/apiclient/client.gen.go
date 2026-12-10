@@ -48,8 +48,13 @@ const (
 	INVALIDCREDENTIALS   ErrorCode = "INVALID_CREDENTIALS"
 	INVALIDPATH          ErrorCode = "INVALID_PATH"
 	INVALIDREQUEST       ErrorCode = "INVALID_REQUEST"
+	PULLCONFLICT         ErrorCode = "PULL_CONFLICT"
+	PUSHDENIED           ErrorCode = "PUSH_DENIED"
+	PUSHREJECTED         ErrorCode = "PUSH_REJECTED"
+	REMOTEUNAVAILABLE    ErrorCode = "REMOTE_UNAVAILABLE"
 	SWITCHCONFLICT       ErrorCode = "SWITCH_CONFLICT"
 	UNAUTHENTICATED      ErrorCode = "UNAUTHENTICATED"
+	UNCOMMITTEDCHANGES   ErrorCode = "UNCOMMITTED_CHANGES"
 	UNSUPPORTEDFILE      ErrorCode = "UNSUPPORTED_FILE"
 	UNSUPPORTEDMEDIATYPE ErrorCode = "UNSUPPORTED_MEDIA_TYPE"
 )
@@ -79,9 +84,19 @@ func (e ErrorCode) Valid() bool {
 		return true
 	case INVALIDREQUEST:
 		return true
+	case PULLCONFLICT:
+		return true
+	case PUSHDENIED:
+		return true
+	case PUSHREJECTED:
+		return true
+	case REMOTEUNAVAILABLE:
+		return true
 	case SWITCHCONFLICT:
 		return true
 	case UNAUTHENTICATED:
+		return true
+	case UNCOMMITTEDCHANGES:
 		return true
 	case UNSUPPORTEDFILE:
 		return true
@@ -182,7 +197,7 @@ type CommitResult struct {
 type Error struct {
 	Code ErrorCode `json:"code"`
 
-	// Files With SWITCH_CONFLICT, the uncommitted files the branch would overwrite
+	// Files With SWITCH_CONFLICT, the uncommitted files the branch would overwrite; with PULL_CONFLICT, the files both sides changed
 	Files   *[]string `json:"files,omitempty"`
 	Message string    `json:"message"`
 }
@@ -231,11 +246,20 @@ type SaveFileRequest struct {
 
 // Status defines model for Status.
 type Status struct {
+	// Ahead Commits to push. Without upstream, commits that are on no remote branch
+	Ahead int `json:"ahead"`
+
+	// Behind Commits to pull, as of the last fetch
+	Behind int `json:"behind"`
+
 	// Branch Branch checked out in the clone; only it can be edited
 	Branch string `json:"branch"`
 
 	// Files Files with uncommitted changes
 	Files []ChangedFile `json:"files"`
+
+	// Upstream Remote branch it tracks, such as origin/main; absent until the branch is pushed
+	Upstream *string `json:"upstream,omitempty"`
 }
 
 // User defines model for User.
@@ -460,6 +484,15 @@ type ClientInterface interface {
 	// Corresponds with POST /api/commit (the `Commit` operationId).
 	Commit(ctx context.Context, body CommitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// FetchRemote Get new commits of the remote without touching the working tree
+	//
+	// Syncs the server's mirror with the remote and updates the editor's clone
+	// from it, so the status counts commits to pull. When the remote cannot be
+	// reached, the answer is 502 REMOTE_UNAVAILABLE.
+	//
+	// Corresponds with POST /api/fetch (the `FetchRemote` operationId).
+	FetchRemote(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetFile Read a markdown file from a branch
 	//
 	// Corresponds with GET /api/file (the `GetFile` operationId).
@@ -520,6 +553,28 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/me (the `GetMe` operationId).
 	GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// Pull Put local commits on top of the remote branch
+	//
+	// Fetches, then rebases the local commits of the checked-out branch onto its
+	// remote branch, without merge commits. Needs a clean working tree, otherwise
+	// 409 UNCOMMITTED_CHANGES. When local and remote commits change the same
+	// lines, the pull is undone and the answer is 409 PULL_CONFLICT with the
+	// files in `files`. A branch that was never pushed has nothing to pull.
+	//
+	// Corresponds with POST /api/pull (the `Pull` operationId).
+	Pull(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// Push Send the commits of the checked-out branch to the remote
+	//
+	// Pushes the branch and makes the remote branch its upstream; uncommitted
+	// changes stay in the clone. When someone pushed first, the answer is 409
+	// PUSH_REJECTED: pull, then push again. When the remote refuses the branch
+	// itself (a protected branch, a server hook), 409 PUSH_DENIED with the
+	// remote's reason in the message.
+	//
+	// Corresponds with POST /api/push (the `Push` operationId).
+	Push(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetStatus Branch checked out in the editor's clone and its uncommitted changes
 	//
@@ -677,6 +732,25 @@ func (c *Client) Commit(ctx context.Context, body CommitJSONRequestBody, reqEdit
 	return c.Client.Do(req)
 }
 
+// FetchRemote Get new commits of the remote without touching the working tree
+//
+// Syncs the server's mirror with the remote and updates the editor's clone
+// from it, so the status counts commits to pull. When the remote cannot be
+// reached, the answer is 502 REMOTE_UNAVAILABLE.
+//
+// Corresponds with POST /api/fetch (the `FetchRemote` operationId).
+func (c *Client) FetchRemote(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewFetchRemoteRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetFile Read a markdown file from a branch
 //
 // Corresponds with GET /api/file (the `GetFile` operationId).
@@ -818,6 +892,48 @@ func (c *Client) Logout(ctx context.Context, reqEditors ...RequestEditorFn) (*ht
 // Corresponds with GET /api/me (the `GetMe` operationId).
 func (c *Client) GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetMeRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// Pull Put local commits on top of the remote branch
+//
+// Fetches, then rebases the local commits of the checked-out branch onto its
+// remote branch, without merge commits. Needs a clean working tree, otherwise
+// 409 UNCOMMITTED_CHANGES. When local and remote commits change the same
+// lines, the pull is undone and the answer is 409 PULL_CONFLICT with the
+// files in `files`. A branch that was never pushed has nothing to pull.
+//
+// Corresponds with POST /api/pull (the `Pull` operationId).
+func (c *Client) Pull(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPullRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// Push Send the commits of the checked-out branch to the remote
+//
+// Pushes the branch and makes the remote branch its upstream; uncommitted
+// changes stay in the clone. When someone pushed first, the answer is 409
+// PUSH_REJECTED: pull, then push again. When the remote refuses the branch
+// itself (a protected branch, a server hook), 409 PUSH_DENIED with the
+// remote's reason in the message.
+//
+// Corresponds with POST /api/push (the `Push` operationId).
+func (c *Client) Push(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPushRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -986,6 +1102,33 @@ func NewCommitRequestWithBody(server string, contentType string, body io.Reader)
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewFetchRemoteRequest constructs an http.Request for the FetchRemote method
+func NewFetchRemoteRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/fetch"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -1317,6 +1460,60 @@ func NewGetMeRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewPullRequest constructs an http.Request for the Pull method
+func NewPullRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/pull"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPushRequest constructs an http.Request for the Push method
+func NewPushRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/push"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetStatusRequest constructs an http.Request for the GetStatus method
 func NewGetStatusRequest(server string) (*http.Request, error) {
 	var err error
@@ -1470,6 +1667,17 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/commit (the `Commit` operationId).
 	CommitWithResponse(ctx context.Context, body CommitJSONRequestBody, reqEditors ...RequestEditorFn) (*CommitResponse, error)
 
+	// FetchRemoteWithResponse Get new commits of the remote without touching the working tree
+	//
+	// Syncs the server's mirror with the remote and updates the editor's clone
+	// from it, so the status counts commits to pull. When the remote cannot be
+	// reached, the answer is 502 REMOTE_UNAVAILABLE.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/fetch (the `FetchRemote` operationId).
+	FetchRemoteWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*FetchRemoteResponse, error)
+
 	// GetFileWithResponse Read a markdown file from a branch
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -1540,6 +1748,32 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/me (the `GetMe` operationId).
 	GetMeWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetMeResponse, error)
+
+	// PullWithResponse Put local commits on top of the remote branch
+	//
+	// Fetches, then rebases the local commits of the checked-out branch onto its
+	// remote branch, without merge commits. Needs a clean working tree, otherwise
+	// 409 UNCOMMITTED_CHANGES. When local and remote commits change the same
+	// lines, the pull is undone and the answer is 409 PULL_CONFLICT with the
+	// files in `files`. A branch that was never pushed has nothing to pull.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/pull (the `Pull` operationId).
+	PullWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*PullResponse, error)
+
+	// PushWithResponse Send the commits of the checked-out branch to the remote
+	//
+	// Pushes the branch and makes the remote branch its upstream; uncommitted
+	// changes stay in the clone. When someone pushed first, the answer is 409
+	// PUSH_REJECTED: pull, then push again. When the remote refuses the branch
+	// itself (a protected branch, a server hook), 409 PUSH_DENIED with the
+	// remote's reason in the message.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/push (the `Push` operationId).
+	PushWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*PushResponse, error)
 
 	// GetStatusWithResponse Branch checked out in the editor's clone and its uncommitted changes
 	//
@@ -1854,6 +2088,82 @@ func (r CommitResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r CommitResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type FetchRemoteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Status
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r FetchRemoteResponse) GetJSON200() *Status {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r FetchRemoteResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r FetchRemoteResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r FetchRemoteResponse) GetJSON415() *Error {
+	return r.JSON415
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r FetchRemoteResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r FetchRemoteResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r FetchRemoteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r FetchRemoteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r FetchRemoteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r FetchRemoteResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -2364,6 +2674,172 @@ func (r GetMeResponse) ContentType() string {
 	return ""
 }
 
+type PullResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Status
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PullResponse) GetJSON200() *Status {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r PullResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r PullResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r PullResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r PullResponse) GetJSON415() *Error {
+	return r.JSON415
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r PullResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r PullResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r PullResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PullResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PullResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PullResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PushResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Status
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PushResponse) GetJSON200() *Status {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r PushResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r PushResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r PushResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r PushResponse) GetJSON415() *Error {
+	return r.JSON415
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r PushResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r PushResponse) GetJSON502() *Error {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r PushResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PushResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PushResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PushResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetStatusResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -2550,6 +3026,23 @@ func (c *ClientWithResponses) CommitWithResponse(ctx context.Context, body Commi
 	return ParseCommitResponse(rsp)
 }
 
+// FetchRemoteWithResponse Get new commits of the remote without touching the working tree
+//
+// Syncs the server's mirror with the remote and updates the editor's clone
+// from it, so the status counts commits to pull. When the remote cannot be
+// reached, the answer is 502 REMOTE_UNAVAILABLE.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/fetch (the `FetchRemote` operationId).
+func (c *ClientWithResponses) FetchRemoteWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*FetchRemoteResponse, error) {
+	rsp, err := c.FetchRemote(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseFetchRemoteResponse(rsp)
+}
+
 // GetFileWithResponse Read a markdown file from a branch
 //
 // Returns a wrapper object for the known response body format(s).
@@ -2673,6 +3166,44 @@ func (c *ClientWithResponses) GetMeWithResponse(ctx context.Context, reqEditors 
 		return nil, err
 	}
 	return ParseGetMeResponse(rsp)
+}
+
+// PullWithResponse Put local commits on top of the remote branch
+//
+// Fetches, then rebases the local commits of the checked-out branch onto its
+// remote branch, without merge commits. Needs a clean working tree, otherwise
+// 409 UNCOMMITTED_CHANGES. When local and remote commits change the same
+// lines, the pull is undone and the answer is 409 PULL_CONFLICT with the
+// files in `files`. A branch that was never pushed has nothing to pull.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/pull (the `Pull` operationId).
+func (c *ClientWithResponses) PullWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*PullResponse, error) {
+	rsp, err := c.Pull(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePullResponse(rsp)
+}
+
+// PushWithResponse Send the commits of the checked-out branch to the remote
+//
+// Pushes the branch and makes the remote branch its upstream; uncommitted
+// changes stay in the clone. When someone pushed first, the answer is 409
+// PUSH_REJECTED: pull, then push again. When the remote refuses the branch
+// itself (a protected branch, a server hook), 409 PUSH_DENIED with the
+// remote's reason in the message.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/push (the `Push` operationId).
+func (c *ClientWithResponses) PushWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*PushResponse, error) {
+	rsp, err := c.Push(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePushResponse(rsp)
 }
 
 // GetStatusWithResponse Branch checked out in the editor's clone and its uncommitted changes
@@ -2933,6 +3464,67 @@ func ParseCommitResponse(rsp *http.Response) (*CommitResponse, error) {
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseFetchRemoteResponse parses an HTTP response from a FetchRemoteWithResponse call
+func ParseFetchRemoteResponse(rsp *http.Response) (*FetchRemoteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &FetchRemoteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Status
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
 
 	}
 
@@ -3347,6 +3939,142 @@ func ParseGetMeResponse(rsp *http.Response) (*GetMeResponse, error) {
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePullResponse parses an HTTP response from a PullWithResponse call
+func ParsePullResponse(rsp *http.Response) (*PullResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PullResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Status
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePushResponse parses an HTTP response from a PushWithResponse call
+func ParsePushResponse(rsp *http.Response) (*PushResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PushResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Status
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
 
 	}
 

@@ -31,7 +31,7 @@ func TestSwitchBranch_RemoteBranchPushedAfterCloneTracksOriginAndKeepsEdits(t *t
 	st, err := clones.SwitchBranch(context.Background(), alice, "feature")
 
 	require.NoError(t, err)
-	require.Equal(t, gitservice.Status{Branch: "feature", Files: []gitservice.ChangedFile{
+	require.Equal(t, gitservice.Status{Branch: "feature", Upstream: "origin/feature", Files: []gitservice.ChangedFile{
 		{Path: "specs/a.md", State: gitservice.StateModified, Blob: blob},
 	}}, st)
 	require.Equal(t, "origin/feature", testutil.Git(t, dir, "rev-parse", "--abbrev-ref", "feature@{upstream}"))
