@@ -87,6 +87,16 @@ var calls = map[string]caller{
 		require.NoError(t, err)
 		return r.StatusCode()
 	},
+	"createBranch": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
+		r, err := c.CreateBranchWithResponse(context.Background(), apiclient.CreateBranchJSONRequestBody{Name: "matrix"})
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
+	"switchBranch": func(t *testing.T, _ *testutil.API, c *apiclient.ClientWithResponses) int {
+		r, err := c.SwitchBranchWithResponse(context.Background(), apiclient.SwitchBranchJSONRequestBody{Name: "main"})
+		require.NoError(t, err)
+		return r.StatusCode()
+	},
 }
 
 // matrix is the role × operation table from ADR 0005, section API.
@@ -104,6 +114,8 @@ var matrix = []struct {
 	{"restoreFile", 401, 403, 200},
 	{"getStatus", 401, 403, 200},
 	{"commit", 401, 403, 200},
+	{"createBranch", 401, 403, 201},
+	{"switchBranch", 401, 403, 200},
 }
 
 func TestAuthorizationMatrix(t *testing.T) {

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Spec IDE API
-  version: 0.4.2
+  version: 0.4.3
   description: |
     REST API of Spec IDE. A viewer reads branches, files and file contents
     from the server-side mirror of the remote repository. An editor has a
@@ -80,14 +80,86 @@ paths:
     get:
       operationId: listBranches
       summary: List branches of the remote repository
+      description: |
+        Branches known to the mirror. For an editor the list also has the
+        branches of their clone that are not pushed yet.
       responses:
         "200":
-          description: Branches known to the mirror
+          description: Branches, sorted by name
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/BranchList"
         "401":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createBranch
+      summary: Create a branch in the editor's clone and switch to it
+      description: |
+        The branch starts at the commit checked out now; uncommitted changes
+        move to it. The name must be new both in the clone and on the remote,
+        otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+        first push.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BranchRequest"
+      responses:
+        "201":
+          description: Status of the clone on the new branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/branches/switch:
+    post:
+      operationId: switchBranch
+      summary: Check out another branch in the editor's clone
+      description: |
+        Uncommitted changes move to the branch when it does not change the
+        same files. Otherwise nothing changes and the answer is 409
+        SWITCH_CONFLICT with those files in `files`: commit or restore them
+        first. A branch that is only on the remote is fetched and tracks it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BranchRequest"
+      responses:
+        "200":
+          description: Status of the clone on the branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "415":
           $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
@@ -332,6 +404,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Branch"
+    BranchRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: Branch name, as git check-ref-format --branch accepts it
     FileEntry:
       type: object
       required: [path]
@@ -446,6 +525,13 @@ components:
             - UNSUPPORTED_FILE
             - FILE_CHANGED
             - INVALID_COMMIT
+            - BRANCH_EXISTS
+            - SWITCH_CONFLICT
             - INTERNAL
         message:
           type: string
+        files:
+          type: array
+          description: With SWITCH_CONFLICT, the uncommitted files the branch would overwrite
+          items:
+            type: string

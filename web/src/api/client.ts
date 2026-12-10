@@ -36,12 +36,17 @@ const messages: Record<ApiError["code"], string> = {
   UNSUPPORTED_FILE: "Этот файл нельзя открыть: поддерживаются .md-файлы в UTF-8 размером до 5 МБ.",
   INVALID_COMMIT: "Коммиту нужны сообщение и хотя бы один файл.",
   FILE_CHANGED: "Файл уже сохранён в другой вкладке. Скопируйте свои правки и обновите страницу.",
+  BRANCH_EXISTS: "Ветка с таким именем уже есть. Выберите её в списке или придумайте другое имя.",
+  SWITCH_CONFLICT: "Ветку не открыть: она меняет файлы, в которых есть ваши правки без коммита. Сделайте коммит или откатите их.",
   INTERNAL: "Ошибка сервера. Попробуйте ещё раз.",
 };
 
 /** errorText turns any thrown error into a message for the analyst. */
 export function errorText(error: unknown): string {
-  if (error instanceof ApiRequestError) return messages[error.body.code] ?? messages.INTERNAL;
+  if (error instanceof ApiRequestError) {
+    const text = messages[error.body.code] ?? messages.INTERNAL;
+    return error.body.files?.length ? `${text} Файлы: ${error.body.files.join(", ")}.` : text;
+  }
   return "Сервер недоступен. Проверьте соединение.";
 }
 
@@ -74,6 +79,8 @@ export const api = {
     unwrap(await client.PUT("/api/file", { params: { query: { path } }, body: { content, baseBlob } })),
   commit: async (message: string, files: { path: string; blob: string }[]) =>
     unwrap(await client.POST("/api/commit", { body: { message, files } })),
+  createBranch: async (name: string) => unwrap(await client.POST("/api/branches", { body: { name } })),
+  switchBranch: async (name: string) => unwrap(await client.POST("/api/branches/switch", { body: { name } })),
   restoreFile: async (path: string) =>
     unwrap(
       await client.POST("/api/file/restore", {

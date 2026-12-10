@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, errorText, type FileContent, type User } from "./api/client";
+import { api, errorText, type FileContent, type Status, type User } from "./api/client";
 import { buildTree } from "./tree";
 import { useSelection, type Selection } from "./url-state";
 import { TopBar } from "./components/TopBar";
@@ -55,15 +55,17 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
     [rawSelect],
   );
 
+  const isEditor = user.role === "editor";
   const branches = useQuery({ queryKey: ["branches"], queryFn: api.listBranches });
-  const branch = selection.branch ?? branches.data?.defaultBranch ?? null;
+  const status = useQuery({ queryKey: ["status"], queryFn: api.status, enabled: isEditor });
+  // An editor starts on the branch of their clone, a viewer on the remote default.
+  const startBranch = isEditor && !status.error ? status.data?.branch : branches.data?.defaultBranch;
+  const branch = selection.branch ?? startBranch ?? null;
 
-  // Without ?branch= in the URL, open the default branch and record it.
+  // Without ?branch= in the URL, open the start branch and record it.
   useEffect(() => {
-    if (!selection.branch && branches.data) {
-      select({ branch: branches.data.defaultBranch, path: selection.path }, "replace");
-    }
-  }, [selection, branches.data, select]);
+    if (!selection.branch && startBranch) select({ branch: startBranch, path: selection.path }, "replace");
+  }, [selection, startBranch, select]);
 
   const files = useQuery({
     queryKey: ["files", branch],
@@ -78,8 +80,6 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
     enabled: branch !== null && selection.path !== null,
   });
 
-  const isEditor = user.role === "editor";
-  const status = useQuery({ queryKey: ["status"], queryFn: api.status, enabled: isEditor });
   // Only the branch checked out in the editor's clone can be edited.
   const editable = isEditor && status.data !== undefined && status.data.branch === branch;
   const modified = useMemo(
@@ -109,6 +109,23 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
     }
   };
 
+  // An editor opens a branch by checking it out in the clone; saved edits move along.
+  const openBranch = async (name: string) => {
+    if (!isEditor || name === status.data?.branch) {
+      select({ branch: name, path: selection.path });
+      return;
+    }
+    await changeBranch(() => api.switchBranch(name));
+  };
+  const changeBranch = async (call: () => Promise<Status>) => {
+    if (dirty.current && !window.confirm("В файле есть несохранённые правки. Сменить ветку без сохранения?")) return;
+    const st = await call();
+    queryClient.setQueryData(["status"], st);
+    // The branch is now read from the clone, not the mirror.
+    void queryClient.invalidateQueries({ predicate: (q) => ["branches", "file", "files"].includes(q.queryKey[0] as string) });
+    rawSelect({ branch: st.branch, path: selection.path });
+  };
+
   const path = selection.path;
   const edit: Edit | null =
     editable && path
@@ -129,7 +146,8 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
       <TopBar
         branches={branches.data}
         branch={branch}
-        onBranch={(name) => select({ branch: name, path: selection.path })}
+        onBranch={openBranch}
+        onCreateBranch={isEditor ? (name) => changeBranch(() => api.createBranch(name)) : undefined}
         readOnlyReason={readOnlyReason}
         user={user}
         onLogout={onLogout}
@@ -190,6 +208,8 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
         </aside>
         <main className="main">
           <FileView
+            // A draft belongs to one branch: another branch starts from its own file.
+            key={branch}
             path={selection.path}
             file={file.data}
             loading={file.isFetching && !file.data}

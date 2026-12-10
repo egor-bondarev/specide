@@ -5,7 +5,10 @@ import { Icon } from "./Icon";
 type Props = {
   branches: BranchList | undefined;
   branch: string | null;
-  onBranch: (name: string) => void;
+  /** Opens a branch; for an editor it switches the clone, which may fail. */
+  onBranch: (name: string) => void | Promise<void>;
+  /** Creates a branch from the current one; only an editor gets it. */
+  onCreateBranch?: (name: string) => Promise<void>;
   /** Why files cannot be edited here, or null when they can. */
   readOnlyReason: string | null;
   user: User;
@@ -14,12 +17,36 @@ type Props = {
 
 const roleLabel: Record<User["role"], string> = { editor: "редактор", viewer: "читатель" };
 
-export function TopBar({ branches, branch, onBranch, readOnlyReason, user, onLogout }: Props) {
+export function TopBar({ branches, branch, onBranch, onCreateBranch, readOnlyReason, user, onLogout }: Props) {
   const [leaving, setLeaving] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const [newName, setNewName] = useState("");
+
+  const toggle = () => {
+    setMenuError(null);
+    setNewName("");
+    setOpen((v) => !v);
+  };
+  // The menu stays open until the branch opens, so a refusal is shown next to the list.
+  const run = async (action: () => void | Promise<void>) => {
+    setBusy(true);
+    setMenuError(null);
+    try {
+      await action();
+      setOpen(false);
+      // The menu unmounts with the focused control; keep keyboard users on the trigger.
+      triggerRef.current?.focus();
+    } catch (e) {
+      setMenuError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -53,7 +80,7 @@ export function TopBar({ branches, branch, onBranch, readOnlyReason, user, onLog
           aria-expanded={open}
           aria-controls="branch-menu"
           disabled={!branches}
-          onClick={() => setOpen((v) => !v)}
+          onClick={toggle}
         >
           <Icon name="branch" />
           <span className="branch-name">{branch ?? "…"}</span>
@@ -67,18 +94,43 @@ export function TopBar({ branches, branch, onBranch, readOnlyReason, user, onLog
                 key={b.name}
                 aria-current={b.name === branch ? "true" : undefined}
                 className="mi"
-                onClick={() => {
-                  setOpen(false);
-                  // The menu unmounts with the focused option; keep keyboard users on the trigger.
-                  triggerRef.current?.focus();
-                  onBranch(b.name);
-                }}
+                disabled={busy}
+                onClick={() => void run(() => onBranch(b.name))}
               >
                 <span className="check">{b.name === branch ? <Icon name="check" /> : null}</span>
                 <span className="mi-name">{b.name}</span>
                 {b.name === branches.defaultBranch && <span className="mi-hint">основная</span>}
               </button>
             ))}
+            {menuError && (
+              <p className="menu-error" role="alert">
+                {menuError}
+              </p>
+            )}
+            {onCreateBranch && (
+              <form
+                className="new-branch"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void run(() => onCreateBranch(newName.trim()));
+                }}
+              >
+                <label htmlFor="new-branch">Новая ветка от {branch}</label>
+                <div className="new-branch-row">
+                  <input
+                    id="new-branch"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="refund-limits"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button className="btn" type="submit" disabled={busy || newName.trim() === ""}>
+                    Создать
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         )}
       </div>

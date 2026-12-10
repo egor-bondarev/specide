@@ -150,7 +150,10 @@ func TestUnknownRouteIsNotFound(t *testing.T) {
 func TestWrongMethodIsRejected(t *testing.T) {
 	api := testutil.NewAPI(t, testutil.NewRemote(t))
 
-	resp, err := api.HTTP.Post(api.URL+"/api/branches", "application/json", nil)
+	req, err := http.NewRequest(http.MethodDelete, api.URL+"/api/branches", nil)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := api.HTTP.Do(req)
 
 	require.NoError(t, err)
 	defer resp.Body.Close()

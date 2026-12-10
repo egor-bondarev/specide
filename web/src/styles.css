@@ -184,3 +184,9 @@ button.rail:active:not(.on) { background: #dde0e5; }
 @media (prefers-reduced-motion: reduce) {
   .twist { transition: none; }
 }
+.menu-error { margin: 6px 12px; font-size: 13px; color: var(--danger); }
+.new-branch { display: grid; gap: 6px; margin-top: 6px; padding: 10px 12px 6px; border-top: 1px solid var(--border); }
+.new-branch label { font-size: 12.5px; font-weight: 600; color: var(--subtle); }
+.new-branch-row { display: flex; gap: 6px; }
+.new-branch input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; font: inherit; font-size: 13.5px; color: var(--text); background: #fff; border: 1px solid var(--control-border); border-radius: 6px; }
+.new-branch input:focus-visible { outline-offset: 0; }

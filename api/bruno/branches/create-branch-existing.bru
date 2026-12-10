@@ -1,0 +1,20 @@
+meta {
+  name: Create branch - name already taken
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/branches
+  body: json
+  auth: none
+}
+
+body:json {
+  {"name": "{{branch}}"}
+}
+
+assert {
+  res.status: eq 409
+  res.body.code: eq BRANCH_EXISTS
+}

@@ -62,10 +62,44 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List branches of the remote repository */
+        /**
+         * List branches of the remote repository
+         * @description Branches known to the mirror. For an editor the list also has the
+         *     branches of their clone that are not pushed yet.
+         */
         get: operations["listBranches"];
         put?: never;
-        post?: never;
+        /**
+         * Create a branch in the editor's clone and switch to it
+         * @description The branch starts at the commit checked out now; uncommitted changes
+         *     move to it. The name must be new both in the clone and on the remote,
+         *     otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+         *     first push.
+         */
+        post: operations["createBranch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/branches/switch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check out another branch in the editor's clone
+         * @description Uncommitted changes move to the branch when it does not change the
+         *     same files. Otherwise nothing changes and the answer is 409
+         *     SWITCH_CONFLICT with those files in `files`: commit or restore them
+         *     first. A branch that is only on the remote is fetched and tracks it.
+         */
+        post: operations["switchBranch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -198,6 +232,10 @@ export interface components {
             defaultBranch: string;
             branches: components["schemas"]["Branch"][];
         };
+        BranchRequest: {
+            /** @description Branch name, as git check-ref-format --branch accepts it */
+            name: string;
+        };
         FileEntry: {
             path: string;
         };
@@ -250,8 +288,10 @@ export interface components {
         };
         Error: {
             /** @enum {string} */
-            code: "INVALID_REQUEST" | "UNSUPPORTED_MEDIA_TYPE" | "INVALID_CREDENTIALS" | "UNAUTHENTICATED" | "FORBIDDEN" | "INVALID_BRANCH" | "INVALID_PATH" | "BRANCH_NOT_FOUND" | "FILE_NOT_FOUND" | "UNSUPPORTED_FILE" | "FILE_CHANGED" | "INVALID_COMMIT" | "INTERNAL";
+            code: "INVALID_REQUEST" | "UNSUPPORTED_MEDIA_TYPE" | "INVALID_CREDENTIALS" | "UNAUTHENTICATED" | "FORBIDDEN" | "INVALID_BRANCH" | "INVALID_PATH" | "BRANCH_NOT_FOUND" | "FILE_NOT_FOUND" | "UNSUPPORTED_FILE" | "FILE_CHANGED" | "INVALID_COMMIT" | "BRANCH_EXISTS" | "SWITCH_CONFLICT" | "INTERNAL";
             message: string;
+            /** @description With SWITCH_CONFLICT, the uncommitted files the branch would overwrite */
+            files?: string[];
         };
     };
     responses: {
@@ -362,7 +402,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Branches known to the mirror */
+            /** @description Branches, sorted by name */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -372,6 +412,67 @@ export interface operations {
                 };
             };
             401: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    createBranch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BranchRequest"];
+            };
+        };
+        responses: {
+            /** @description Status of the clone on the new branch */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            415: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    switchBranch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BranchRequest"];
+            };
+        };
+        responses: {
+            /** @description Status of the clone on the branch */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            415: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

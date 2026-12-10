@@ -37,6 +37,7 @@ func (e ChangedFileState) Valid() bool {
 
 // Defines values for ErrorCode.
 const (
+	BRANCHEXISTS         ErrorCode = "BRANCH_EXISTS"
 	BRANCHNOTFOUND       ErrorCode = "BRANCH_NOT_FOUND"
 	FILECHANGED          ErrorCode = "FILE_CHANGED"
 	FILENOTFOUND         ErrorCode = "FILE_NOT_FOUND"
@@ -47,6 +48,7 @@ const (
 	INVALIDCREDENTIALS   ErrorCode = "INVALID_CREDENTIALS"
 	INVALIDPATH          ErrorCode = "INVALID_PATH"
 	INVALIDREQUEST       ErrorCode = "INVALID_REQUEST"
+	SWITCHCONFLICT       ErrorCode = "SWITCH_CONFLICT"
 	UNAUTHENTICATED      ErrorCode = "UNAUTHENTICATED"
 	UNSUPPORTEDFILE      ErrorCode = "UNSUPPORTED_FILE"
 	UNSUPPORTEDMEDIATYPE ErrorCode = "UNSUPPORTED_MEDIA_TYPE"
@@ -55,6 +57,8 @@ const (
 // Valid indicates whether the value is a known member of the ErrorCode enum.
 func (e ErrorCode) Valid() bool {
 	switch e {
+	case BRANCHEXISTS:
+		return true
 	case BRANCHNOTFOUND:
 		return true
 	case FILECHANGED:
@@ -74,6 +78,8 @@ func (e ErrorCode) Valid() bool {
 	case INVALIDPATH:
 		return true
 	case INVALIDREQUEST:
+		return true
+	case SWITCHCONFLICT:
 		return true
 	case UNAUTHENTICATED:
 		return true
@@ -134,6 +140,12 @@ type BranchList struct {
 	DefaultBranch string `json:"defaultBranch"`
 }
 
+// BranchRequest defines model for BranchRequest.
+type BranchRequest struct {
+	// Name Branch name, as git check-ref-format --branch accepts it
+	Name string `json:"name"`
+}
+
 // ChangedFile defines model for ChangedFile.
 type ChangedFile struct {
 	// Blob Hash of the file on disk; absent for a deleted file. Send it back on commit.
@@ -168,7 +180,10 @@ type CommitResult struct {
 
 // Error defines model for Error.
 type Error struct {
-	Code    ErrorCode `json:"code"`
+	Code ErrorCode `json:"code"`
+
+	// Files With SWITCH_CONFLICT, the uncommitted files the branch would overwrite
+	Files   *[]string `json:"files,omitempty"`
 	Message string    `json:"message"`
 }
 
@@ -276,6 +291,12 @@ type ListFilesParams struct {
 	Branch BranchQuery `form:"branch" json:"branch"`
 }
 
+// CreateBranchJSONRequestBody defines body for CreateBranch for application/json ContentType.
+type CreateBranchJSONRequestBody = BranchRequest
+
+// SwitchBranchJSONRequestBody defines body for SwitchBranch for application/json ContentType.
+type SwitchBranchJSONRequestBody = BranchRequest
+
 // CommitJSONRequestBody defines body for Commit for application/json ContentType.
 type CommitJSONRequestBody = CommitRequest
 
@@ -361,8 +382,59 @@ type ClientInterface interface {
 
 	// ListBranches List branches of the remote repository
 	//
+	// Branches known to the mirror. For an editor the list also has the
+	// branches of their clone that are not pushed yet.
+	//
 	// Corresponds with GET /api/branches (the `ListBranches` operationId).
 	ListBranches(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateBranchWithBody Create a branch in the editor's clone and switch to it
+	//
+	// The branch starts at the commit checked out now; uncommitted changes
+	// move to it. The name must be new both in the clone and on the remote,
+	// otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+	// first push.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/branches (the `CreateBranch` operationId).
+	CreateBranchWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateBranch Create a branch in the editor's clone and switch to it
+	//
+	// The branch starts at the commit checked out now; uncommitted changes
+	// move to it. The name must be new both in the clone and on the remote,
+	// otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+	// first push.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/branches (the `CreateBranch` operationId).
+	CreateBranch(ctx context.Context, body CreateBranchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SwitchBranchWithBody Check out another branch in the editor's clone
+	//
+	// Uncommitted changes move to the branch when it does not change the
+	// same files. Otherwise nothing changes and the answer is 409
+	// SWITCH_CONFLICT with those files in `files`: commit or restore them
+	// first. A branch that is only on the remote is fetched and tracks it.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/branches/switch (the `SwitchBranch` operationId).
+	SwitchBranchWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SwitchBranch Check out another branch in the editor's clone
+	//
+	// Uncommitted changes move to the branch when it does not change the
+	// same files. Otherwise nothing changes and the answer is 409
+	// SWITCH_CONFLICT with those files in `files`: commit or restore them
+	// first. A branch that is only on the remote is fetched and tracks it.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/branches/switch (the `SwitchBranch` operationId).
+	SwitchBranch(ctx context.Context, body SwitchBranchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CommitWithBody Commit selected files of the editor's clone
 	//
@@ -457,9 +529,100 @@ type ClientInterface interface {
 
 // ListBranches List branches of the remote repository
 //
+// Branches known to the mirror. For an editor the list also has the
+// branches of their clone that are not pushed yet.
+//
 // Corresponds with GET /api/branches (the `ListBranches` operationId).
 func (c *Client) ListBranches(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListBranchesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateBranchWithBody Create a branch in the editor's clone and switch to it
+//
+// The branch starts at the commit checked out now; uncommitted changes
+// move to it. The name must be new both in the clone and on the remote,
+// otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+// first push.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/branches (the `CreateBranch` operationId).
+func (c *Client) CreateBranchWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateBranchRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateBranch Create a branch in the editor's clone and switch to it
+//
+// The branch starts at the commit checked out now; uncommitted changes
+// move to it. The name must be new both in the clone and on the remote,
+// otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+// first push.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/branches (the `CreateBranch` operationId).
+func (c *Client) CreateBranch(ctx context.Context, body CreateBranchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateBranchRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SwitchBranchWithBody Check out another branch in the editor's clone
+//
+// Uncommitted changes move to the branch when it does not change the
+// same files. Otherwise nothing changes and the answer is 409
+// SWITCH_CONFLICT with those files in `files`: commit or restore them
+// first. A branch that is only on the remote is fetched and tracks it.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/branches/switch (the `SwitchBranch` operationId).
+func (c *Client) SwitchBranchWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSwitchBranchRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SwitchBranch Check out another branch in the editor's clone
+//
+// Uncommitted changes move to the branch when it does not change the
+// same files. Otherwise nothing changes and the answer is 409
+// SWITCH_CONFLICT with those files in `files`: commit or restore them
+// first. A branch that is only on the remote is fetched and tracks it.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/branches/switch (the `SwitchBranch` operationId).
+func (c *Client) SwitchBranch(ctx context.Context, body SwitchBranchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSwitchBranchRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -703,6 +866,86 @@ func NewListBranchesRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewCreateBranchRequest calls the generic CreateBranch builder with application/json body
+func NewCreateBranchRequest(server string, body CreateBranchJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateBranchRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateBranchRequestWithBody constructs an http.Request for the CreateBranch method, with any body, and a specified content type
+func NewCreateBranchRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/branches"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewSwitchBranchRequest calls the generic SwitchBranch builder with application/json body
+func NewSwitchBranchRequest(server string, body SwitchBranchJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSwitchBranchRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewSwitchBranchRequestWithBody constructs an http.Request for the SwitchBranch method, with any body, and a specified content type
+func NewSwitchBranchRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/branches/switch"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -1147,10 +1390,61 @@ type ClientWithResponsesInterface interface {
 
 	// ListBranchesWithResponse List branches of the remote repository
 	//
+	// Branches known to the mirror. For an editor the list also has the
+	// branches of their clone that are not pushed yet.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/branches (the `ListBranches` operationId).
 	ListBranchesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListBranchesResponse, error)
+
+	// CreateBranchWithBodyWithResponse Create a branch in the editor's clone and switch to it
+	//
+	// The branch starts at the commit checked out now; uncommitted changes
+	// move to it. The name must be new both in the clone and on the remote,
+	// otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+	// first push.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/branches (the `CreateBranch` operationId).
+	CreateBranchWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateBranchResponse, error)
+
+	// CreateBranchWithResponse Create a branch in the editor's clone and switch to it
+	//
+	// The branch starts at the commit checked out now; uncommitted changes
+	// move to it. The name must be new both in the clone and on the remote,
+	// otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+	// first push.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/branches (the `CreateBranch` operationId).
+	CreateBranchWithResponse(ctx context.Context, body CreateBranchJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateBranchResponse, error)
+
+	// SwitchBranchWithBodyWithResponse Check out another branch in the editor's clone
+	//
+	// Uncommitted changes move to the branch when it does not change the
+	// same files. Otherwise nothing changes and the answer is 409
+	// SWITCH_CONFLICT with those files in `files`: commit or restore them
+	// first. A branch that is only on the remote is fetched and tracks it.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/branches/switch (the `SwitchBranch` operationId).
+	SwitchBranchWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SwitchBranchResponse, error)
+
+	// SwitchBranchWithResponse Check out another branch in the editor's clone
+	//
+	// Uncommitted changes move to the branch when it does not change the
+	// same files. Otherwise nothing changes and the answer is 409
+	// SWITCH_CONFLICT with those files in `files`: commit or restore them
+	// first. A branch that is only on the remote is fetched and tracks it.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/branches/switch (the `SwitchBranch` operationId).
+	SwitchBranchWithResponse(ctx context.Context, body SwitchBranchJSONRequestBody, reqEditors ...RequestEditorFn) (*SwitchBranchResponse, error)
 
 	// CommitWithBodyWithResponse Commit selected files of the editor's clone
 	//
@@ -1304,6 +1598,179 @@ func (r ListBranchesResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListBranchesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateBranchResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *Status
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateBranchResponse) GetJSON201() *Status {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r CreateBranchResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r CreateBranchResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r CreateBranchResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CreateBranchResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r CreateBranchResponse) GetJSON415() *Error {
+	return r.JSON415
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r CreateBranchResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateBranchResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateBranchResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateBranchResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateBranchResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SwitchBranchResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Status
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *Error
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SwitchBranchResponse) GetJSON200() *Status {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SwitchBranchResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r SwitchBranchResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r SwitchBranchResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SwitchBranchResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r SwitchBranchResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r SwitchBranchResponse) GetJSON415() *Error {
+	return r.JSON415
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r SwitchBranchResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r SwitchBranchResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SwitchBranchResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SwitchBranchResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SwitchBranchResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -1961,6 +2428,9 @@ func (r GetStatusResponse) ContentType() string {
 
 // ListBranchesWithResponse List branches of the remote repository
 //
+// Branches known to the mirror. For an editor the list also has the
+// branches of their clone that are not pushed yet.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/branches (the `ListBranches` operationId).
@@ -1970,6 +2440,78 @@ func (c *ClientWithResponses) ListBranchesWithResponse(ctx context.Context, reqE
 		return nil, err
 	}
 	return ParseListBranchesResponse(rsp)
+}
+
+// CreateBranchWithBodyWithResponse Create a branch in the editor's clone and switch to it
+//
+// The branch starts at the commit checked out now; uncommitted changes
+// move to it. The name must be new both in the clone and on the remote,
+// otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+// first push.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/branches (the `CreateBranch` operationId).
+func (c *ClientWithResponses) CreateBranchWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateBranchResponse, error) {
+	rsp, err := c.CreateBranchWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateBranchResponse(rsp)
+}
+
+// CreateBranchWithResponse Create a branch in the editor's clone and switch to it
+//
+// The branch starts at the commit checked out now; uncommitted changes
+// move to it. The name must be new both in the clone and on the remote,
+// otherwise 409 BRANCH_EXISTS. The branch reaches the remote with the
+// first push.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/branches (the `CreateBranch` operationId).
+func (c *ClientWithResponses) CreateBranchWithResponse(ctx context.Context, body CreateBranchJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateBranchResponse, error) {
+	rsp, err := c.CreateBranch(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateBranchResponse(rsp)
+}
+
+// SwitchBranchWithBodyWithResponse Check out another branch in the editor's clone
+//
+// Uncommitted changes move to the branch when it does not change the
+// same files. Otherwise nothing changes and the answer is 409
+// SWITCH_CONFLICT with those files in `files`: commit or restore them
+// first. A branch that is only on the remote is fetched and tracks it.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/branches/switch (the `SwitchBranch` operationId).
+func (c *ClientWithResponses) SwitchBranchWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SwitchBranchResponse, error) {
+	rsp, err := c.SwitchBranchWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSwitchBranchResponse(rsp)
+}
+
+// SwitchBranchWithResponse Check out another branch in the editor's clone
+//
+// Uncommitted changes move to the branch when it does not change the
+// same files. Otherwise nothing changes and the answer is 409
+// SWITCH_CONFLICT with those files in `files`: commit or restore them
+// first. A branch that is only on the remote is fetched and tracks it.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/branches/switch (the `SwitchBranch` operationId).
+func (c *ClientWithResponses) SwitchBranchWithResponse(ctx context.Context, body SwitchBranchJSONRequestBody, reqEditors ...RequestEditorFn) (*SwitchBranchResponse, error) {
+	rsp, err := c.SwitchBranch(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSwitchBranchResponse(rsp)
 }
 
 // CommitWithBodyWithResponse Commit selected files of the editor's clone
@@ -2173,6 +2715,149 @@ func ParseListBranchesResponse(rsp *http.Response) (*ListBranchesResponse, error
 			return nil, err
 		}
 		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateBranchResponse parses an HTTP response from a CreateBranchWithResponse call
+func ParseCreateBranchResponse(rsp *http.Response) (*CreateBranchResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateBranchResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest Status
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSwitchBranchResponse parses an HTTP response from a SwitchBranchWithResponse call
+func ParseSwitchBranchResponse(rsp *http.Response) (*SwitchBranchResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SwitchBranchResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Status
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Error

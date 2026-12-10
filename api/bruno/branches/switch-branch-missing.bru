@@ -1,0 +1,20 @@
+meta {
+  name: Switch branch - unknown branch
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/branches/switch
+  body: json
+  auth: none
+}
+
+body:json {
+  {"name": "no-such-branch-for-bruno"}
+}
+
+assert {
+  res.status: eq 404
+  res.body.code: eq BRANCH_NOT_FOUND
+}

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/egor-bondarev/specide/internal/gitservice"
 	"github.com/egor-bondarev/specide/internal/pathguard"
@@ -35,6 +37,9 @@ type Workspaces interface {
 	Status(ctx context.Context, user int64) (gitservice.Status, error)
 	ReadCommitted(ctx context.Context, user int64, branch, path string) (gitservice.File, error)
 	Commit(ctx context.Context, user int64, author gitservice.Author, message string, files []gitservice.CommitFile) (string, error)
+	Branches(ctx context.Context, user int64) ([]gitservice.Branch, error)
+	SwitchBranch(ctx context.Context, user int64, branch string) (gitservice.Status, error)
+	CreateBranch(ctx context.Context, user int64, branch string) (gitservice.Status, error)
 }
 
 // NewHandler returns the HTTP handler for all /api routes. secureCookie
@@ -67,11 +72,66 @@ func (s *server) ListBranches(ctx context.Context, _ ListBranchesRequestObject) 
 		s.log.ErrorContext(ctx, "list branches", "err", err)
 		return ListBranches500JSONResponse(internalError), nil
 	}
+	if u := currentSession(ctx).user; u.Role == store.Editor {
+		local, err := s.clones.Branches(ctx, u.ID)
+		if err != nil {
+			s.log.ErrorContext(ctx, "list clone branches", "err", err)
+			return ListBranches500JSONResponse(internalError), nil
+		}
+		for _, b := range local {
+			if !slices.ContainsFunc(list.Branches, func(r gitservice.Branch) bool { return r.Name == b.Name }) {
+				list.Branches = append(list.Branches, b)
+			}
+		}
+		slices.SortFunc(list.Branches, func(a, b gitservice.Branch) int { return strings.Compare(a.Name, b.Name) })
+	}
 	branches := make([]Branch, 0, len(list.Branches))
 	for _, b := range list.Branches {
 		branches = append(branches, Branch{Name: b.Name, Commit: b.Commit})
 	}
 	return ListBranches200JSONResponse{DefaultBranch: list.Default, Branches: branches}, nil
+}
+
+func (s *server) CreateBranch(ctx context.Context, req CreateBranchRequestObject) (CreateBranchResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return CreateBranch403JSONResponse(forbidden), nil
+	}
+	st, err := s.clones.CreateBranch(ctx, u.ID, req.Body.Name)
+	if err != nil {
+		status, body := s.mapError(ctx, err)
+		switch status {
+		case http.StatusBadRequest:
+			return CreateBranch400JSONResponse{body}, nil
+		case http.StatusConflict:
+			return CreateBranch409JSONResponse(body), nil
+		default:
+			return CreateBranch500JSONResponse(body), nil
+		}
+	}
+	return CreateBranch201JSONResponse(apiStatus(st)), nil
+}
+
+func (s *server) SwitchBranch(ctx context.Context, req SwitchBranchRequestObject) (SwitchBranchResponseObject, error) {
+	u := currentSession(ctx).user
+	if u.Role != store.Editor {
+		return SwitchBranch403JSONResponse(forbidden), nil
+	}
+	st, err := s.clones.SwitchBranch(ctx, u.ID, req.Body.Name)
+	if err != nil {
+		status, body := s.mapError(ctx, err)
+		switch status {
+		case http.StatusBadRequest:
+			return SwitchBranch400JSONResponse{body}, nil
+		case http.StatusNotFound:
+			return SwitchBranch404JSONResponse(body), nil
+		case http.StatusConflict:
+			return SwitchBranch409JSONResponse(body), nil
+		default:
+			return SwitchBranch500JSONResponse(body), nil
+		}
+	}
+	return SwitchBranch200JSONResponse(apiStatus(st)), nil
 }
 
 func (s *server) ListFiles(ctx context.Context, req ListFilesRequestObject) (ListFilesResponseObject, error) {
@@ -192,6 +252,10 @@ func (s *server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 		s.log.ErrorContext(ctx, "status", "err", err)
 		return GetStatus500JSONResponse(internalError), nil
 	}
+	return GetStatus200JSONResponse(apiStatus(st)), nil
+}
+
+func apiStatus(st gitservice.Status) Status {
 	files := make([]ChangedFile, 0, len(st.Files))
 	for _, f := range st.Files {
 		cf := ChangedFile{Path: f.Path, State: ChangedFileState(f.State)}
@@ -200,7 +264,7 @@ func (s *server) GetStatus(ctx context.Context, _ GetStatusRequestObject) (GetSt
 		}
 		files = append(files, cf)
 	}
-	return GetStatus200JSONResponse{Branch: st.Branch, Files: files}, nil
+	return Status{Branch: st.Branch, Files: files}
 }
 
 func (s *server) Commit(ctx context.Context, req CommitRequestObject) (CommitResponseObject, error) {
@@ -240,6 +304,7 @@ var (
 // Messages of internal errors are logged, not returned: they may contain
 // paths and remote URLs.
 func (s *server) mapError(ctx context.Context, err error) (int, ErrorJSONResponse) {
+	var conflict *gitservice.ConflictError
 	switch {
 	case errors.Is(err, gitservice.ErrInvalidBranch):
 		return http.StatusBadRequest, ErrorJSONResponse{Code: INVALIDBRANCH, Message: err.Error()}
@@ -255,6 +320,10 @@ func (s *server) mapError(ctx context.Context, err error) (int, ErrorJSONRespons
 		return http.StatusBadRequest, ErrorJSONResponse{Code: INVALIDCOMMIT, Message: err.Error()}
 	case errors.Is(err, gitservice.ErrFileChanged):
 		return http.StatusConflict, ErrorJSONResponse{Code: FILECHANGED, Message: err.Error()}
+	case errors.Is(err, gitservice.ErrBranchExists):
+		return http.StatusConflict, ErrorJSONResponse{Code: BRANCHEXISTS, Message: err.Error()}
+	case errors.As(err, &conflict):
+		return http.StatusConflict, ErrorJSONResponse{Code: SWITCHCONFLICT, Message: err.Error(), Files: &conflict.Files}
 	default:
 		s.log.ErrorContext(ctx, "request failed", "err", err)
 		return http.StatusInternalServerError, ErrorJSONResponse(internalError)

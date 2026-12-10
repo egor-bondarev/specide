@@ -38,6 +38,7 @@ func (e ChangedFileState) Valid() bool {
 
 // Defines values for ErrorCode.
 const (
+	BRANCHEXISTS         ErrorCode = "BRANCH_EXISTS"
 	BRANCHNOTFOUND       ErrorCode = "BRANCH_NOT_FOUND"
 	FILECHANGED          ErrorCode = "FILE_CHANGED"
 	FILENOTFOUND         ErrorCode = "FILE_NOT_FOUND"
@@ -48,6 +49,7 @@ const (
 	INVALIDCREDENTIALS   ErrorCode = "INVALID_CREDENTIALS"
 	INVALIDPATH          ErrorCode = "INVALID_PATH"
 	INVALIDREQUEST       ErrorCode = "INVALID_REQUEST"
+	SWITCHCONFLICT       ErrorCode = "SWITCH_CONFLICT"
 	UNAUTHENTICATED      ErrorCode = "UNAUTHENTICATED"
 	UNSUPPORTEDFILE      ErrorCode = "UNSUPPORTED_FILE"
 	UNSUPPORTEDMEDIATYPE ErrorCode = "UNSUPPORTED_MEDIA_TYPE"
@@ -56,6 +58,8 @@ const (
 // Valid indicates whether the value is a known member of the ErrorCode enum.
 func (e ErrorCode) Valid() bool {
 	switch e {
+	case BRANCHEXISTS:
+		return true
 	case BRANCHNOTFOUND:
 		return true
 	case FILECHANGED:
@@ -75,6 +79,8 @@ func (e ErrorCode) Valid() bool {
 	case INVALIDPATH:
 		return true
 	case INVALIDREQUEST:
+		return true
+	case SWITCHCONFLICT:
 		return true
 	case UNAUTHENTICATED:
 		return true
@@ -135,6 +141,12 @@ type BranchList struct {
 	DefaultBranch string `json:"defaultBranch"`
 }
 
+// BranchRequest defines model for BranchRequest.
+type BranchRequest struct {
+	// Name Branch name, as git check-ref-format --branch accepts it
+	Name string `json:"name"`
+}
+
 // ChangedFile defines model for ChangedFile.
 type ChangedFile struct {
 	// Blob Hash of the file on disk; absent for a deleted file. Send it back on commit.
@@ -169,7 +181,10 @@ type CommitResult struct {
 
 // Error defines model for Error.
 type Error struct {
-	Code    ErrorCode `json:"code"`
+	Code ErrorCode `json:"code"`
+
+	// Files With SWITCH_CONFLICT, the uncommitted files the branch would overwrite
+	Files   *[]string `json:"files,omitempty"`
 	Message string    `json:"message"`
 }
 
@@ -277,6 +292,12 @@ type ListFilesParams struct {
 	Branch BranchQuery `form:"branch" json:"branch"`
 }
 
+// CreateBranchJSONRequestBody defines body for CreateBranch for application/json ContentType.
+type CreateBranchJSONRequestBody = BranchRequest
+
+// SwitchBranchJSONRequestBody defines body for SwitchBranch for application/json ContentType.
+type SwitchBranchJSONRequestBody = BranchRequest
+
 // CommitJSONRequestBody defines body for Commit for application/json ContentType.
 type CommitJSONRequestBody = CommitRequest
 
@@ -291,6 +312,12 @@ type ServerInterface interface {
 	// ListBranches List branches of the remote repository
 	// (GET /api/branches)
 	ListBranches(w http.ResponseWriter, r *http.Request)
+	// CreateBranch Create a branch in the editor's clone and switch to it
+	// (POST /api/branches)
+	CreateBranch(w http.ResponseWriter, r *http.Request)
+	// SwitchBranch Check out another branch in the editor's clone
+	// (POST /api/branches/switch)
+	SwitchBranch(w http.ResponseWriter, r *http.Request)
 	// Commit Commit selected files of the editor's clone
 	// (POST /api/commit)
 	Commit(w http.ResponseWriter, r *http.Request)
@@ -334,6 +361,34 @@ func (siw *ServerInterfaceWrapper) ListBranches(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListBranches(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateBranch operation middleware
+func (siw *ServerInterfaceWrapper) CreateBranch(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateBranch(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SwitchBranch operation middleware
+func (siw *ServerInterfaceWrapper) SwitchBranch(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SwitchBranch(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -695,6 +750,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/logout", wrapper.Logout)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/me", wrapper.GetMe)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/branches", wrapper.ListBranches)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/branches", wrapper.CreateBranch)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/branches/switch", wrapper.SwitchBranch)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/files", wrapper.ListFiles)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/file", wrapper.GetFile)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/file", wrapper.SaveFile)
@@ -745,6 +802,232 @@ func (response ListBranches401JSONResponse) VisitListBranchesResponse(w http.Res
 type ListBranches500JSONResponse Error
 
 func (response ListBranches500JSONResponse) VisitListBranchesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBranchRequestObject struct {
+	Body *CreateBranchJSONRequestBody
+}
+
+type CreateBranchResponseObject interface {
+	VisitCreateBranchResponse(w http.ResponseWriter) error
+}
+
+type CreateBranch201JSONResponse Status
+
+func (response CreateBranch201JSONResponse) VisitCreateBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBranch400JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateBranch400JSONResponse) VisitCreateBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBranch401JSONResponse Error
+
+func (response CreateBranch401JSONResponse) VisitCreateBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBranch403JSONResponse Error
+
+func (response CreateBranch403JSONResponse) VisitCreateBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBranch409JSONResponse Error
+
+func (response CreateBranch409JSONResponse) VisitCreateBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBranch415JSONResponse Error
+
+func (response CreateBranch415JSONResponse) VisitCreateBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBranch500JSONResponse Error
+
+func (response CreateBranch500JSONResponse) VisitCreateBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SwitchBranchRequestObject struct {
+	Body *SwitchBranchJSONRequestBody
+}
+
+type SwitchBranchResponseObject interface {
+	VisitSwitchBranchResponse(w http.ResponseWriter) error
+}
+
+type SwitchBranch200JSONResponse Status
+
+func (response SwitchBranch200JSONResponse) VisitSwitchBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SwitchBranch400JSONResponse struct{ ErrorJSONResponse }
+
+func (response SwitchBranch400JSONResponse) VisitSwitchBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SwitchBranch401JSONResponse Error
+
+func (response SwitchBranch401JSONResponse) VisitSwitchBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SwitchBranch403JSONResponse Error
+
+func (response SwitchBranch403JSONResponse) VisitSwitchBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SwitchBranch404JSONResponse Error
+
+func (response SwitchBranch404JSONResponse) VisitSwitchBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SwitchBranch409JSONResponse Error
+
+func (response SwitchBranch409JSONResponse) VisitSwitchBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SwitchBranch415JSONResponse Error
+
+func (response SwitchBranch415JSONResponse) VisitSwitchBranchResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SwitchBranch500JSONResponse Error
+
+func (response SwitchBranch500JSONResponse) VisitSwitchBranchResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -1527,6 +1810,12 @@ type StrictServerInterface interface {
 	// ListBranches List branches of the remote repository
 	// (GET /api/branches)
 	ListBranches(ctx context.Context, request ListBranchesRequestObject) (ListBranchesResponseObject, error)
+	// CreateBranch Create a branch in the editor's clone and switch to it
+	// (POST /api/branches)
+	CreateBranch(ctx context.Context, request CreateBranchRequestObject) (CreateBranchResponseObject, error)
+	// SwitchBranch Check out another branch in the editor's clone
+	// (POST /api/branches/switch)
+	SwitchBranch(ctx context.Context, request SwitchBranchRequestObject) (SwitchBranchResponseObject, error)
 	// Commit Commit selected files of the editor's clone
 	// (POST /api/commit)
 	Commit(ctx context.Context, request CommitRequestObject) (CommitResponseObject, error)
@@ -1615,6 +1904,68 @@ func (sh *strictHandler) ListBranches(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListBranchesResponseObject); ok {
 		if err := validResponse.VisitListBranchesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateBranch operation middleware
+func (sh *strictHandler) CreateBranch(w http.ResponseWriter, r *http.Request) {
+	var request CreateBranchRequestObject
+
+	var body CreateBranchJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateBranch(ctx, request.(CreateBranchRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateBranch")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateBranchResponseObject); ok {
+		if err := validResponse.VisitCreateBranchResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SwitchBranch operation middleware
+func (sh *strictHandler) SwitchBranch(w http.ResponseWriter, r *http.Request) {
+	var request SwitchBranchRequestObject
+
+	var body SwitchBranchJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SwitchBranch(ctx, request.(SwitchBranchRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SwitchBranch")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SwitchBranchResponseObject); ok {
+		if err := validResponse.VisitSwitchBranchResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

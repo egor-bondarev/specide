@@ -1,0 +1,21 @@
+meta {
+  name: Switch to the branch already checked out
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/branches/switch
+  body: json
+  auth: none
+}
+
+body:json {
+  {"name": "{{branch}}"}
+}
+
+assert {
+  res.status: eq 200
+  res.body.branch: eq {{branch}}
+  res.body.files: isArray
+}

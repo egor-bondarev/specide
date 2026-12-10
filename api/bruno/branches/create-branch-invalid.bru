@@ -1,0 +1,20 @@
+meta {
+  name: Create branch - invalid name
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/branches
+  body: json
+  auth: none
+}
+
+body:json {
+  {"name": "bad..name"}
+}
+
+assert {
+  res.status: eq 400
+  res.body.code: eq INVALID_BRANCH
+}
