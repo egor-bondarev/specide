@@ -1,7 +1,7 @@
 {
   "name": "@specide/web",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,8 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "generate": "openapi-typescript ../api/openapi.yaml -o src/api/schema.gen.ts",
-    "spike": "vitest run --config spike/vitest.config.ts"
+    "spike": "vitest run --config spike/vitest.config.ts",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@milkdown/kit": "^7.23.1",
@@ -23,6 +24,7 @@
   },
   "devDependencies": {
     "@mdxeditor/editor": "^4.5.0",
+    "@playwright/test": "^1.65.2",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@tiptap/core": "^3.35.1",

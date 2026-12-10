@@ -7,6 +7,7 @@ node_modules/
 internal/webui/dist/*
 !internal/webui/dist/.gitkeep
 web/spike/out/
+web/e2e/.out/
 *.tsbuildinfo
 
 # Runtime state

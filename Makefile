@@ -1,4 +1,4 @@
-.PHONY: generate test test-go test-web fuzz web build run dev-web bruno spike
+.PHONY: generate test test-go test-web fuzz web build run dev-web bruno spike e2e image e2e-image
 
 # Local demo: serve this repository itself unless SPECIDE_REMOTE_URL is set.
 SPECIDE_REMOTE_URL ?= $(CURDIR)
@@ -41,3 +41,16 @@ bruno:
 # Round-trip spike of WYSIWYG candidates; add real specs with SPIKE_CORPUS=dir1:dir2.
 spike:
 	cd web && pnpm spike
+
+# Browser scenarios on a temporary remote, against the binary from `make build`.
+e2e: build
+	cd web && pnpm e2e
+
+IMAGE ?= specide:dev
+
+image:
+	docker build --tag $(IMAGE) .
+
+# The same scenarios against a container started from $(IMAGE).
+e2e-image: image
+	cd web && E2E_IMAGE=$(IMAGE) pnpm e2e

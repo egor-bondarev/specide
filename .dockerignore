@@ -1,0 +1,13 @@
+.git
+.claude
+bin
+data
+.specide
+.env
+.env.*
+**/node_modules
+internal/webui/dist
+web/spike/out
+web/e2e/.out
+**/*.tsbuildinfo
+anti-slop

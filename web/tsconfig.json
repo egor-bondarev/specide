@@ -15,5 +15,5 @@
     "noEmit": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "spike", "vite.config.ts"]
+  "include": ["src", "spike", "e2e", "vite.config.ts", "playwright.config.ts"]
 }
