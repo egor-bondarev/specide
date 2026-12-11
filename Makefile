@@ -1,4 +1,4 @@
-.PHONY: generate test test-go test-web fuzz web build run dev-web bruno spike e2e image e2e-image
+.PHONY: generate test test-go test-web fuzz web build run dev-web bruno spike e2e image e2e-image test-integration
 
 # Local demo: serve this repository itself unless SPECIDE_REMOTE_URL is set.
 SPECIDE_REMOTE_URL ?= $(CURDIR)
@@ -15,6 +15,10 @@ test-go:
 
 test-web:
 	cd web && pnpm typecheck && pnpm test
+
+# Push and pull against a real Gitea over SSH (testcontainers, needs Docker).
+test-integration:
+	go test -race -tags integration -run Gitea ./internal/gitservice/
 
 fuzz:
 	go test ./internal/pathguard -run '^$$' -fuzz FuzzCheck -fuzztime 30s

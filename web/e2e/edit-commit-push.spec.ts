@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
+import { signIn } from "./helpers";
 
 test.use({ baseURL: process.env.E2E_BASE_URL });
 
@@ -8,14 +9,6 @@ const remote = (...args: string[]) =>
     encoding: "utf8",
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
   }).trim();
-
-async function signIn(page: Page, login: string) {
-  await page.goto("/");
-  await page.getByLabel("Логин").fill(login);
-  await page.getByLabel("Пароль").fill(process.env.E2E_PASSWORD!);
-  await page.getByRole("button", { name: "Войти" }).click();
-  await expect(page.getByRole("button", { name: "Выйти" })).toBeVisible();
-}
 
 const openRefunds = (page: Page) => page.getByRole("list", { name: "Файлы" }).getByRole("button", { name: /refunds\.md/ }).click();
 
