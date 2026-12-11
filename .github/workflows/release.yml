@@ -1,0 +1,70 @@
+name: Publish Spec IDE release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the backend and the frontend
+        run: |
+          # The tests run real git; -race needs cgo, which the Debian Go image has.
+          docker run --rm -v "$PWD:/src" -w /src -e GOFLAGS=-buildvcs=false golang:1.27 go test -race ./...
+          docker run --rm -v "$PWD/web:/web" -w /web node:26 sh -c \
+            'npm install --global pnpm@10.13.1 >/dev/null && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test'
+      - name: Build the release image and check that it serves the API
+        run: |
+          docker build --platform linux/amd64 --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --build-arg BUILDKIT_INLINE_CACHE=1 --cache-from "ghcr.io/${GITHUB_REPOSITORY,,}:main" -t specide:release .
+          # This checkout as the remote. It belongs to another uid than the container user, hence safe.directory.
+          git clone --quiet --bare . "$RUNNER_TEMP/remote.git"
+          docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+            -p 127.0.0.1:8095:8080 -v "$RUNNER_TEMP/remote.git:/remote.git:ro" -e SPECIDE_REMOTE_URL=/remote.git \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' specide:release
+          trap 'docker rm --force --volumes smoke >/dev/null' EXIT
+          for attempt in $(seq 30); do
+            status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8095/api/me || true)
+            [[ "$status" = 401 ]] && exit 0
+            sleep 1
+          done
+          docker logs smoke
+          echo "::error::The release image did not answer 401 on /api/me."
+          exit 1
+      - name: Publish the tested image and write the release manifest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          docker tag specide:release "$image:sha-$GITHUB_SHA"
+          docker push "$image:sha-$GITHUB_SHA"
+          # The next build takes its cache from this tag; deploys still select images by digest.
+          docker tag specide:release "$image:main"
+          docker push "$image:main"
+          # Ask the registry: with the containerd image store the push yields an index that RepoDigests may not list.
+          digest=$(docker buildx imagetools inspect "$image:sha-$GITHUB_SHA" --format '{{json .Manifest}}' | jq -r .digest)
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected registry digest for $image:sha-$GITHUB_SHA: $digest"
+            exit 1
+          fi
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg image "$image@$digest" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{version:1,repository:$repo,revision:$sha,run_id:$run,run_attempt:$attempt,images:{server:$image}}' > "$RUNNER_TEMP/release.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-manifest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release.json
+          if-no-files-found: error
+          retention-days: 30
