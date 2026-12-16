@@ -1,145 +1,102 @@
 # Spec IDE
 
-Self-hosted веб-редактор спецификаций поверх обычных `.md` в git. Аналитик пишет в WYSIWYG, в репозиторий попадает чистый markdown; ветки, выборочный коммит, push и pull доступны прямо в браузере.
+[![Release](https://github.com/egor-bondarev/specide/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/egor-bondarev/specide/actions/workflows/release.yml)
 
-Архитектура и план версий: [docs/decisions/0005-go-backend.md](docs/decisions/0005-go-backend.md). Прежний прототип на NestJS и Next.js сохранён в ветке `legacy-ts`, его решения описаны в ADR 0001–0004.
+**English** | [Русский](README.ru.md)
 
-## Состояние
+A self-hosted web editor for specifications stored as plain `.md` files in git. Analysts write in a WYSIWYG editor, the repository receives clean markdown, and branches, selective commits, push and pull are available in the browser.
 
-Версия 0.6: редактор правит и сохраняет файлы в своей копии репозитория, смотрит сравнение с последним коммитом, коммитит выбранные файлы, переключает ветки, создаёт новые, отправляет коммиты в remote и получает коммиты коллег. Есть Docker-образ и браузерные сценарии на Playwright. Сервер держит зеркало remote-репозитория, отдаёт API и встроенный веб-интерфейс: выбор ветки, дерево `.md`-файлов, документ в визуальном режиме (Milkdown) и в режиме Markdown, свойства из frontmatter, переходы по ссылкам между спеками. Почему Milkdown — ADR 0005, раздел «Round-trip markdown».
+![A specification open in the visual editor](docs/images/visual.png)
 
-Пользователи и сессии живут в SQLite (`data/specide.db`). Читатель (`viewer`) видит запушенное состояние из зеркала. У редактора (`editor`) при первом обращении появляется свой клон в `data/users/<id>/repo`: он правит ветку, открытую в клоне, кнопкой «Сохранить» или `Ctrl/Cmd+S`, видит изменённые файлы в дереве и может откатить файл к последнему коммиту. Панель «Изменения» в левой рейке показывает изменённые файлы, коммитит отмеченные с сообщением, а режим «Сравнение» у файла показывает diff с последним коммитом. Автор коммита: пользователь, коммиттер: `Spec IDE`. Выбор ветки в меню у редактора переключает его клон, сохранённые правки переезжают вместе с ним; если ветка меняет те же файлы, переход отменяется со списком файлов. Там же создаётся новая ветка от текущей, в remote она попадёт с первым push. В панели «Изменения» видно, сколько коммитов не отправлено и сколько можно получить (сервер проверяет remote при загрузке и раз в минуту); «Отправить» делает push, «Получить» перекладывает ваши коммиты поверх коммитов коллег без merge-коммитов. Получить можно только без правок вне коммита; если ваши коммиты и коммиты коллег правят одни строки, получение отменяется со списком файлов.
+The interface is in Russian. Design documents are in Russian too.
 
-## Запуск
+## Features
 
-Нужны Go 1.27+, git, Node.js 22+ и pnpm 10.
+- **Two editing modes.** Visual (Milkdown) and raw Markdown, with a frontmatter card and working links between specs.
+- **Small diffs.** A visual edit changes only the blocks you touched. The rest of the file keeps its original text.
+- **Git in the browser.** Diff against the last commit, commit of selected files, file restore, branch creation and switching, push and pull with rebase.
+- **A private workspace for each editor.** Uncommitted work is never visible to colleagues. Commits carry the editor's name.
+- **Safe conflicts.** If a pull or a branch switch conflicts, it is cancelled, the clone stays as it was, and the editor sees the list of files.
+- **Two roles.** Viewers read what has been pushed. Editors can change it.
+- **Simple to deploy.** One Go binary with the frontend embedded, SQLite, and the git CLI.
 
-```sh
-make run
-```
+![One changed paragraph in the diff view, ready to commit](docs/images/diff.png)
 
-Команда собирает фронт, встраивает его в бинарник и запускает сервер на `127.0.0.1:8080`. По умолчанию remote — сам этот репозиторий. Интерфейс: http://127.0.0.1:8080.
+## Quick start
 
-Регистрации в интерфейсе нет, пользователей создаёт команда. Пароль она спрашивает дважды без эха или читает первую строку из stdin, поэтому он не попадает в историю shell:
-
-```sh
-./bin/specide user add --login anna --name "Анна Петрова" --email anna@example.com --role editor
-```
-
-Имя и email потом станут автором коммитов.
-
-Разработка фронта с горячей перезагрузкой: сервер на `:8080` плюс
+This runs the published image against this public repository, so no SSH key is needed. You can edit and commit locally; push needs a [remote you can write to](docs/development.md#docker).
 
 ```sh
-make dev-web
+docker run -d --name specide --platform linux/amd64 \
+  -p 127.0.0.1:8080:8080 -v specide-data:/data \
+  -e SPECIDE_REMOTE_URL=https://github.com/egor-bondarev/specide.git \
+  ghcr.io/egor-bondarev/specide:main
 ```
 
-Vite на http://127.0.0.1:5173 проксирует `/api` на Go.
-
-API напрямую. Без сессии любой запрос, кроме входа, получает 401. Изменяющие запросы принимают только `Content-Type: application/json`:
+Create a user (the command asks for a password), then open http://127.0.0.1:8080:
 
 ```sh
-curl -s -c jar -H 'Content-Type: application/json' -d '{"login":"anna","password":"..."}' localhost:8080/api/login
-curl -s -b jar localhost:8080/api/branches
-curl -s -b jar 'localhost:8080/api/file?branch=main&path=README.md'
-curl -s -b jar localhost:8080/api/status
+docker exec -it specide specide user add --login anna --name "Anna Petrova" --email anna@example.com --role editor
 ```
 
-Конфигурация через окружение:
+To build from source, see [docs/development.md](docs/development.md).
 
-| Переменная | По умолчанию | Назначение |
-|---|---|---|
-| `SPECIDE_REMOTE_URL` | обязательна (`make run` подставляет этот репозиторий) | SSH- или HTTPS-адрес remote, либо локальный путь |
-| `SPECIDE_SSH_KEY_PATH` | ключи пользователя сервера | Приватный ключ для SSH-remote |
-| `SPECIDE_DATA_DIR` | `data` | Зеркало, база `specide.db`, клоны редакторов в `users/` |
-| `SPECIDE_LISTEN` | `127.0.0.1:8080` | Адрес HTTP-сервера |
-| `SPECIDE_FETCH_INTERVAL` | `1m` | Как часто зеркало забирает изменения remote |
-| `SPECIDE_COOKIE_SECURE` | `false` | Флаг `Secure` у cookie сессии; включить за HTTPS |
+## Architecture
 
-### Docker
-
-Образ собирает фронт и бинарник и кладёт рядом `git` и `openssh-client`. Сервер работает от пользователя `specide`, данные лежат в томе `/data`, порт 8080:
-
-```sh
-make image   # docker build --tag specide:dev .
-docker run -d --name specide -p 127.0.0.1:8080:8080 \
-  -v specide-data:/data \
-  -v ~/.ssh/specide_key:/home/specide/.ssh/id_ed25519:ro \
-  -v ~/.ssh/known_hosts:/home/specide/.ssh/known_hosts:ro \
-  -e SPECIDE_REMOTE_URL=git@git.example.com:team/specs.git \
-  specide:dev
-docker exec -it specide specide user add --login anna --name "Анна Петрова" --email anna@example.com --role editor
+```mermaid
+flowchart LR
+    browser["Browser<br/>React SPA"] -- "REST, session cookie" --> server["specide<br/>single Go binary"]
+    server --> db[("SQLite<br/>users, sessions")]
+    server -- "viewer reads" --> mirror[("Bare mirror")]
+    server -- "editor works in" --> clones[("Clone per editor")]
+    remote[("Git remote")] -- fetch --> mirror
+    mirror -- "clone, fetch" --> clones
+    clones -- push --> remote
 ```
 
-Ключ и `known_hosts` монтируются, а не попадают в образ. Без `known_hosts` SSH откажется подключаться: git работает без вопросов (`BatchMode=yes`). Ключ можно положить и в другое место и указать его в `SPECIDE_SSH_KEY_PATH`.
+Decisions that shaped the project:
 
-## Контракт и Bruno
+- **A real clone for each editor.** With a shared working copy, one person's drafts would show up in another's status and could end up in their commit. Worktrees cannot hold the same branch twice. Separate clones keep standard git behaviour.
+- **A layer that preserves the source.** WYSIWYG editors rewrite the whole file in their own style. Spec IDE compares syntax trees and keeps the original text of every top-level block whose meaning did not change. In a [comparison of three editors](web/spike/report.md), this raised the number of files Milkdown saved unchanged from 5 to 18 out of 20. The corpus is mostly synthetic, so the result is preliminary.
+- **The contract comes first.** The Go server, the Go test client and the TypeScript types are all generated from [openapi.yaml](api/openapi.yaml).
+- **Security basics.** Passwords are hashed with argon2id, the database stores only hashes of session tokens, file access cannot leave the clone even through a symlink, and git runs without a shell.
 
-Контракт API — [api/openapi.yaml](api/openapi.yaml). Из него генерируются серверный код, Go-клиент для тестов и TypeScript-типы фронта:
+The full reasoning, including rejected options, is in [ADR 0005](docs/decisions/0005-go-backend.md) (in Russian).
 
-```sh
-make generate
-```
+## Testing
 
-Коллекция Bruno лежит в [api/bruno](api/bruno). Её можно открыть в приложении Bruno или прогнать против запущенного сервера. Коллекция входит пользователем `dev` (логин задан в `environments/local.bru`), пароль берётся из окружения:
-
-```sh
-./bin/specide user add --login dev --name Dev --email dev@example.com --role editor
-SPECIDE_PASSWORD=... make bruno
-```
-
-Папка `editing` коллекции (идёт до `session-end` с выходом) правит файл `filePath` в клоне `dev`, проверяет статус, отказы коммита (без сообщения и по устаревшему хешу) и откатывает правку, так что клон остаётся чистым. Настоящего коммита в коллекции нет: он остался бы в клоне `dev` и ушёл бы в remote с первым push. По той же причине папка `branches` не создаёт и не переключает ветки по-настоящему: она проверяет отказы (некорректное имя, занятое имя, неизвестная ветка) и переход на уже открытую ветку `branch`. Папка `remote` делает fetch и push, но push пропускается, если у `dev` есть неотправленные коммиты: коллекция не отправляет в remote ничью работу. Pull проверяется только отказом при несохранённой в коммит правке (в папке `editing`).
-
-Тест `api/contract_test.go` падает, если для операции из `openapi.yaml` нет запроса в коллекции или запрос вызывает несуществующую операцию. Тест `TestAuthorizationMatrix_CoversEveryOperation` так же требует строку в матрице «роль × операция» для каждой операции.
-
-## Тесты
-
-```sh
-make test   # Go-тесты с детектором гонок, проверка типов и тесты фронта
-make fuzz   # фаззинг проверки путей, 30 секунд
-```
-
-Go-тесты не ходят в сеть: remote — временный bare-репозиторий, хелперы в [internal/testutil](internal/testutil).
-
-Push и pull против настоящего Git-сервера: тест поднимает Gitea в контейнере (testcontainers-go), заходит по SSH тем же способом, что и сервер с `SPECIDE_SSH_KEY_PATH`, и проходит сценарий «двое в одной ветке». Нужен Docker:
-
-```sh
-make test-integration
-```
-
-Браузерные сценарии на Playwright ([web/e2e](web/e2e)): редактор правит спеку в режиме Markdown, коммитит и отправляет её, а читатель видит правку и не может править; правка в визуальном режиме видна в Markdown и в сравнении, а откат возвращает файл. Стенд для каждого прогона свой: временный bare-remote, редактор и читатель со случайным паролем, сервер на свободном порту; после прогона всё удаляется.
-
-```sh
-make e2e         # против собранного бинарника
-make e2e-image   # против контейнера из образа specide:dev (нужен Docker)
-```
-
-Для `make e2e-image` с podman: `E2E_RUNTIME=podman`, а образ собрать через `podman build`.
-
-## Spike редактора
-
-Стенд проверяет, как WYSIWYG-кандидаты (TipTap, Milkdown, MDXEditor) сохраняют markdown при открытии и сохранении без правок, с отдельным слоем сохранения исходника и без него:
-
-```sh
-make spike
-SPIKE_CORPUS=/path/to/specs make spike   # добавить реальные спеки
-```
-
-Отчёт пишется в [web/spike/report.md](web/spike/report.md), сериализованные файлы — в `web/spike/out/`.
-
-## Устройство
-
-| Путь | Что там |
+| Level | What it checks |
 |---|---|
-| `cmd/specide` | Точка входа: `specide serve`, `specide user add` |
-| `internal/config` | Конфигурация из окружения |
-| `internal/httpapi` | Сгенерированный роутинг, хендлеры, проверка сессии |
-| `internal/auth` | Хеши паролей (argon2id) и токены сессий |
-| `internal/store` | SQLite: пользователи, сессии, миграции |
-| `internal/apiclient` | Сгенерированный клиент для тестов |
-| `internal/gitservice` | Вызов git CLI, зеркало, проверка имён веток |
-| `internal/pathguard` | Проверка путей из запросов |
-| `internal/testutil` | Тестовые хелперы |
-| `internal/webui` | Встраивание и раздача собранного фронта |
-| `api` | OpenAPI, конфиги генератора, коллекция Bruno |
-| `web` | React + Vite; `web/src/markdown` — frontmatter, ссылки и слой сохранения исходника; `web/spike` — стенд round-trip |
+| Go tests with the race detector | Git operations on real temporary repositories, the HTTP API through the generated client, storage, configuration |
+| Authorization matrix | Every API operation for an anonymous user, a viewer and an editor |
+| Contract | Every operation in `openapi.yaml` has a Bruno request, and no request calls an unknown operation |
+| Fuzzing | Validation of file paths from requests |
+| Integration | Two people on one branch, against a real Gitea over SSH (testcontainers) |
+| Frontend | Components and markdown logic (Vitest, Testing Library) |
+| End to end | Edit, commit, push and read in a browser (Playwright), against the binary or the container image |
+
+Two of these guard against forgotten tests: adding an API operation without a row in the authorization matrix or without a Bruno request fails the build.
+
+On every push to `main`, CI runs the Go and frontend tests, smoke-tests the image and publishes it. Integration and end-to-end tests currently run locally.
+
+## Status
+
+Version 0.6. Planned next: commit history, stash, and a conflict resolution interface.
+
+Known limitations:
+
+- No limit on login attempts, so keep the server inside a trusted network.
+- No password change or user removal yet. Users are created from the command line.
+- Pull is refused while there are uncommitted changes.
+- Pushing over HTTPS with a token is not supported. Use SSH.
+- Desktop browsers only.
+
+## How it was built
+
+AI agents write most of the backend code. I define the requirements and architecture, own the API contract, and review the code. The test suite and the contract checks above are how I verify the result.
+
+The first prototype used NestJS and Next.js. It is kept in the [`legacy-ts`](https://github.com/egor-bondarev/specide/tree/legacy-ts) branch, and [ADR 0005](docs/decisions/0005-go-backend.md) explains the move to Go.
+
+## License
+
+[MIT](LICENSE)
